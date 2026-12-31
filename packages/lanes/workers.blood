@@ -212,10 +212,11 @@ priv fn handle_work(session: api.Session, move w: core.Work, inbox: std.sync.Cha
                 .Err(e) => tell(inbox, .StreamFailed { song_id, seq, message: e.text() })
             }
         }
-        .Prefetch { song_id } => {
+        .Prefetch { song_id, for_seq } => {
             if (try api.fetch_direct_url(session, song_id)).ok() is .Some(url) {
                 tell(inbox, .PrefetchReady {
                     song_id
+                    for_seq
                     stream: core.StreamInfo { url, user_agent: api.USER_AGENT }
                 })
             }

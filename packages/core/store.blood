@@ -10,6 +10,7 @@ pub struct SavedState {
     pub drawer: Drawer = .Lyrics
     pub last_track_id: str = ""
     pub last_pos_ms: u64 = 0
+    pub queue_ids: Vec<str> = []
 }
 
 @derive(std.Json)
@@ -21,6 +22,13 @@ pub struct SavedLibrary {
 
 pub fn State.snapshot_saved(s: State) -> SavedState {
     let last_id = if s.current_track() is .Some(t) { t.id.clone() } else { "" }
+    let q_ids: Vec<str> = []
+    let max_q = std.num.min(s.queue.items.len(), 500)
+    for i in 0..max_q {
+        if s.lib.track(s.queue.items[i]) is .Some(t) && !t.id.is_empty() {
+            q_ids.push(t.id.clone())
+        }
+    }
     SavedState {
         volume: s.play.volume
         muted: s.play.muted
@@ -30,6 +38,7 @@ pub fn State.snapshot_saved(s: State) -> SavedState {
         drawer: s.drawer
         last_track_id: last_id
         last_pos_ms: s.play.pos_ms
+        queue_ids: q_ids
     }
 }
 
@@ -80,7 +89,25 @@ pub fn State.load_dir(dir: str) -> State needs { std.sys.Fs } {
         s.drawer = saved.drawer
         if !saved.last_track_id.is_empty() {
             if s.lib.by_id.lookup(saved.last_track_id) is .Some(idx) {
-                s.queue.start([idx], 0)
+                let restored: Vec<u32> = []
+                let at: u64 = 0
+                let found_at = false
+                for qid in saved.queue_ids {
+                    if s.lib.by_id.lookup(qid) is .Some(qidx) {
+                        if !found_at && qidx == idx {
+                            at = restored.len()
+                            found_at = true
+                        }
+                        restored.push(qidx)
+                    }
+                }
+                if restored.len() > 1 && found_at {
+                    s.queue.start(restored, at)
+                    s.queue_restored_single = false
+                } else {
+                    s.queue.start([idx], 0)
+                    s.queue_restored_single = true
+                }
                 s.play.track = .Some(idx)
                 if s.lib.track(idx) is .Some(t) {
                     s.play.dur_ms = t.duration_ms

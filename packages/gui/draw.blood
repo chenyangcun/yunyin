@@ -557,10 +557,12 @@ priv fn draw_bar(mut v: ui.View<Msg>, look: Covers, s: State) {
                 let is_playing = s.core.play.status == .Playing
                 let is_loading = s.core.play.status == .Loading
                 let p_lbl = if is_loading { "…" } else if is_playing { "❚❚" } else { "▶" }
+                let p_pad = if !is_playing && !is_loading { pad(2.5, 0.0, 0.0, 0.0) } else { ui.Insets.zero() }
                 let pst = ui.Style { corners: .Circle, bg: .Some(ink(BLOOD)), hover_bg: .Some(ink(BRIGHT)) }
-                v.col("play", ui.Box { w: px(42.0), h: px(42.0), align: .Center, justify: .Center, style: v.style(pst) }) { v =>
+                let icon_st = ui.Style { color: .Some(ink(0xffffff)), font: ui.Font.aligned(15.0, BOLD, .Center) }
+                v.col("play", ui.Box { w: px(42.0), h: px(42.0), align: .Center, justify: .Center, pad: p_pad, style: v.style(pst) }) { v =>
                     v.on_click(.Core(.TogglePlay))
-                    word(mut v, "pi", p_lbl, type_of(15.0, BOLD, 0xffffff))
+                    line(mut v, "pi", p_lbl, .Fill, icon_st)
                 }
                 chip_btn(mut v, "next", "⏭", false, .Core(.NextTrack))
                 chip_btn(mut v, "rep", rep_lbl, s.core.queue.repeat != .Off, .Core(.CycleRepeat))

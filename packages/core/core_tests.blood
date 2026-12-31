@@ -39,3 +39,107 @@ test "library interns tracks and toggles likes" {
     assert(!lib.toggle_like(a))
     assert(!lib.is_liked(a))
 }
+
+test "gapless transition updates track queue lyrics and prefetch" {
+    let s = State {}
+    let ids = s.lib.intern_all([
+        Track { id: "101", title: "Track 1", artist: "A", duration_ms: 260_000 },
+        Track { id: "102", title: "Track 2", artist: "B", duration_ms: 251_000 },
+        Track { id: "103", title: "Track 3", artist: "C", duration_ms: 200_000 },
+    ])
+    s.apply(.PlayList { items: ids.clone(), at: 0 })
+    let seq1 = s.play.load_seq
+    assert(s.play.track == .Some(ids[0]))
+    assert(s.queue.cursor == .Some(0))
+
+    // Stale prefetch for an old seq is ignored
+    s.apply(.PrefetchReady { song_id: "102", for_seq: seq1 + 99, stream: StreamInfo { url: "https://example.com/2.mp3" } })
+    assert(s.play.prepared_seq == 0)
+
+    // Matching prefetch registers prepared_seq
+    s.work.clear()
+    s.audio_cmds.clear()
+    s.apply(.PrefetchReady { song_id: "102", for_seq: seq1, stream: StreamInfo { url: "https://example.com/2.mp3" } })
+    let prep_seq = s.play.prepared_seq
+    assert(prep_seq != 0 && prep_seq != seq1)
+    assert(s.play.prepared_song_id == "102")
+    assert(s.audio_cmds.len() == 1)
+
+    // Engine crosses gaplessly into prepared track 2
+    s.apply(.EngineTick { status: .Playing, pos_ms: 150, dur_ms: 251_000, seq: prep_seq, error: "" })
+    assert(s.play.track == .Some(ids[1]))
+    assert(s.queue.cursor == .Some(1))
+    assert(s.play.load_seq == prep_seq)
+    assert(s.play.prepared_seq == 0)
+    assert(s.play.pos_ms == 150)
+    assert(s.play.dur_ms == 251_000)
+    assert(s.lyrics.song_id == "102")
+    assert(s.lyrics_loading)
+    assert(s.work.len() == 2) // LoadLyrics(102) + Prefetch(103)
+}
+
+test "cycle repeat to one cancels stale prepared track" {
+    let s = State {}
+    let ids = s.lib.intern_all([
+        Track { id: "201", title: "One", artist: "A", duration_ms: 180_000 },
+        Track { id: "202", title: "Two", artist: "B", duration_ms: 190_000 },
+    ])
+    s.apply(.PlayList { items: ids.clone(), at: 0 })
+    let seq1 = s.play.load_seq
+    s.apply(.PrefetchReady { song_id: "202", for_seq: seq1, stream: StreamInfo { url: "https://example.com/2.mp3" } })
+    assert(s.play.prepared_seq != 0)
+
+    // Off -> All (next is still 202)
+    s.audio_cmds.clear()
+    s.apply(.CycleRepeat)
+    assert(s.play.prepared_seq != 0)
+
+    // All -> One (next becomes 201, so prepared 202 must be cancelled)
+    s.audio_cmds.clear()
+    s.apply(.CycleRepeat)
+    assert(s.play.prepared_seq == 0)
+    assert(s.play.prepared_song_id.is_empty())
+    assert(s.audio_cmds.len() == 1)
+}
+
+test "restored single track queue expands on DailyLoaded and advances on end" {
+    let s = State {}
+    let t1 = s.lib.intern(Track { id: "301", title: "A", artist: "X", duration_ms: 100_000 })
+    let t2 = s.lib.intern(Track { id: "302", title: "B", artist: "Y", duration_ms: 110_000 })
+    let t3 = s.lib.intern(Track { id: "303", title: "C", artist: "Z", duration_ms: 120_000 })
+    s.queue.start([t2], 0)
+    s.play.track = .Some(t2)
+    s.queue_restored_single = true
+
+    s.apply(.DailyLoaded([
+        Track { id: "301", title: "A", artist: "X", duration_ms: 100_000 },
+        Track { id: "302", title: "B", artist: "Y", duration_ms: 110_000 },
+        Track { id: "303", title: "C", artist: "Z", duration_ms: 120_000 },
+    ]))
+    assert(!s.queue_restored_single)
+    assert(s.queue.len() == 3)
+    assert(s.queue.cursor == .Some(1))
+    assert(s.queue.current() == .Some(t2))
+
+    s.apply(.TogglePlay)
+    let seq = s.play.load_seq
+    s.apply(.EngineTick { status: .Ended, pos_ms: 110_000, dur_ms: 110_000, seq, error: "" })
+    assert(s.play.track == .Some(t3))
+    assert(s.play.status == .Loading)
+    assert(s.queue.cursor == .Some(2))
+}
+
+test "SavedState decodes legacy json without queue_ids and encodes queue_ids" {
+    let legacy = "{\"volume\":80,\"muted\":false,\"shuffle\":false,\"repeat\":\"Off\",\"side_compact\":false,\"drawer\":\"Hidden\",\"last_track_id\":\"2679710177\",\"last_pos_ms\":31082}"
+    let decoded = (try std.json.decode<SavedState>(legacy)).ok()
+    assert(decoded is .Some(st) && st.last_track_id == "2679710177" && st.queue_ids.is_empty())
+    let s = State {}
+    let ids = s.lib.intern_all([
+        Track { id: "10", title: "One" },
+        Track { id: "20", title: "Two" },
+    ])
+    s.queue.start(ids, 1)
+    s.play.track = .Some(ids[1])
+    let snap = s.snapshot_saved()
+    assert(snap.queue_ids.len() == 2 && snap.queue_ids[0] == "10" && snap.queue_ids[1] == "20")
+}

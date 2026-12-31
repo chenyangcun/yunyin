@@ -86,16 +86,111 @@ pub enum Msg {
     LyricsFailed { song_id: str, message: str },
     StreamResolved { song_id: str, seq: u64, stream: StreamInfo },
     StreamFailed { song_id: str, seq: u64, message: str },
-    PrefetchReady { song_id: str, stream: StreamInfo },
+    PrefetchReady { song_id: str, for_seq: u64, stream: StreamInfo },
 
     // Engine snapshots
     EngineTick { status: PlayStatus, pos_ms: u64, dur_ms: u64, seq: u64, error: str },
 }
 
+priv fn State.next_seq(mut s: State) -> u64 {
+    s.play.seq_gen += 1
+    s.play.seq_gen
+}
+
+priv fn State.request_prefetch(mut s: State, cur_song_id: str) {
+    let next_id = s.next_track_id()
+    if !next_id.is_empty() && next_id != cur_song_id {
+        s.work.push(.Prefetch { song_id: next_id, for_seq: s.play.load_seq })
+    }
+}
+
+priv fn State.clear_prepared(mut s: State, cancel_engine: bool) {
+    if s.play.prepared_seq != 0 || !s.play.prepared_song_id.is_empty() {
+        s.play.prepared_seq = 0
+        s.play.prepared_song_id = ""
+        if cancel_engine {
+            s.audio_cmds.push(.Prepare { song_id: "", url: "", seq: 0 })
+        }
+    }
+}
+
+priv fn State.maybe_expand_restored_queue(mut s: State, list: Vec<u32>) {
+    if !s.queue_restored_single || s.queue.len() > 1 || list.len() <= 1 { return }
+    let .Some(cur_idx) = s.play.track else { return }
+    let found: Option<u64> = .None
+    for i in 0..list.len() {
+        if list[i] == cur_idx {
+            found = .Some(i)
+            break
+        }
+    }
+    if found is .Some(pos) {
+        s.queue.start(list, pos)
+        s.queue_restored_single = false
+        s.sync_prepared_next()
+    }
+}
+
+priv fn State.sync_prepared_next(mut s: State) {
+    let next_id = s.next_track_id()
+    let cur_id = s.now_id()
+    if s.play.prepared_seq != 0 && next_id != s.play.prepared_song_id {
+        s.clear_prepared(true)
+        if !next_id.is_empty() && next_id != cur_id {
+            s.work.push(.Prefetch { song_id: next_id, for_seq: s.play.load_seq })
+        }
+    } else if s.play.prepared_seq == 0 && s.play.status == .Playing && !next_id.is_empty() && next_id != cur_id {
+        s.work.push(.Prefetch { song_id: next_id, for_seq: s.play.load_seq })
+    }
+}
+
+priv fn State.enter_prepared_track(mut s: State, seq: u64, status: PlayStatus, pos_ms: u64, dur_ms: u64, error: str) -> bool {
+    let expected_id = s.play.prepared_song_id.clone()
+    s.play.prepared_seq = 0
+    s.play.prepared_song_id = ""
+
+    let target_idx: Option<u32> = .None
+    if s.queue.next_id() is .Some(nidx) {
+        if s.lib.track(nidx) is .Some(nt) && nt.id == expected_id {
+            target_idx = s.queue.advance(false)
+        }
+    }
+    if target_idx.is_none() && !expected_id.is_empty() {
+        if s.lib.by_id.lookup(expected_id) is .Some(fidx) {
+            target_idx = .Some(fidx)
+            for i in 0..s.queue.order.len() {
+                if s.queue.order[i] == fidx {
+                    s.queue.cursor = .Some(i)
+                    break
+                }
+            }
+        }
+    }
+    let .Some(idx) = target_idx else { return false }
+    let .Some(t) = s.lib.track_cloned(idx) else { return false }
+    s.play.load_seq = seq
+    s.play.track = .Some(idx)
+    s.play.status = status
+    s.play.pos_ms = pos_ms
+    s.play.dur_ms = if dur_ms > 0 { dur_ms } else { t.duration_ms }
+    s.play.error = error.clone()
+    s.lyrics_loading = true
+    s.lyrics_error = ""
+    if s.lyrics.song_id != t.id {
+        s.lyrics = LyricsResult { song_id: t.id.clone(), title: t.title.clone(), artist: t.artist.clone() }
+    }
+    if !t.id.is_empty() {
+        s.work.push(.LoadLyrics { song_id: t.id.clone() })
+    }
+    s.request_prefetch(t.id)
+    true
+}
+
 priv fn State.start_track(mut s: State, idx: u32) {
     let .Some(t) = s.lib.track_cloned(idx) else { return }
-    s.play.load_seq += 1
-    let seq = s.play.load_seq
+    let seq = s.next_seq()
+    s.play.load_seq = seq
+    s.clear_prepared(false)
     s.play.track = .Some(idx)
     s.play.status = .Loading
     s.play.pos_ms = 0
@@ -118,10 +213,7 @@ priv fn State.start_track(mut s: State, idx: u32) {
     if !t.id.is_empty() {
         s.work.push(.LoadLyrics { song_id: t.id.clone() })
     }
-    let next_id = s.next_track_id()
-    if !next_id.is_empty() && next_id != t.id {
-        s.work.push(.Prefetch { song_id: next_id })
-    }
+    s.request_prefetch(t.id)
 }
 
 pub fn State.apply(mut s: State, move msg: Msg) {
@@ -317,6 +409,7 @@ pub fn State.apply(mut s: State, move msg: Msg) {
             if turn.tracks.is_empty() { return }
             let ids = s.lib.intern_all(turn.tracks)
             if at >= ids.len() { return }
+            s.queue_restored_single = false
             s.queue.start(ids, at)
             if s.queue.current() is .Some(idx) {
                 s.start_track(idx)
@@ -404,12 +497,14 @@ pub fn State.apply(mut s: State, move msg: Msg) {
         }
         .PlayList { items, at } => {
             if items.is_empty() { return }
+            s.queue_restored_single = false
             s.queue.start(items, at)
             if s.queue.current() is .Some(idx) {
                 s.start_track(idx)
             }
         }
         .PlayTrack { idx } => {
+            s.queue_restored_single = false
             s.queue.start([idx], 0)
             s.start_track(idx)
         }
@@ -419,18 +514,26 @@ pub fn State.apply(mut s: State, move msg: Msg) {
             }
         }
         .RemoveQueuePos(pos) => {
+            s.queue_restored_single = false
             s.queue.remove_at(pos)
+            s.sync_prepared_next()
         }
         .AppendQueue(idx) => {
+            s.queue_restored_single = false
             s.queue.append(idx)
+            s.sync_prepared_next()
             s.toast = "已添加到播放队列"
         }
         .PlayNext(idx) => {
+            s.queue_restored_single = false
             s.queue.play_next(idx)
+            s.sync_prepared_next()
             s.toast = "将在下一首播放"
         }
         .ClearQueue => {
+            s.queue_restored_single = false
             s.queue.clear()
+            s.clear_prepared(false)
             s.audio_cmds.push(.Stop)
             s.play.status = .Stopped
             s.play.track = .None
@@ -491,10 +594,12 @@ pub fn State.apply(mut s: State, move msg: Msg) {
         }
         .ToggleShuffle => {
             s.queue.toggle_shuffle()
+            s.sync_prepared_next()
             s.toast = if s.queue.shuffle { "随机播放已开启" } else { "顺序播放" }
         }
         .CycleRepeat => {
             s.queue.cycle_repeat()
+            s.sync_prepared_next()
             s.toast = match s.queue.repeat {
                 .Off => "列表播完停止"
                 .All => "列表循环"
@@ -619,6 +724,7 @@ pub fn State.apply(mut s: State, move msg: Msg) {
             s.daily_loading = false
             s.daily_error = ""
             s.daily = s.lib.intern_all(tracks)
+            s.maybe_expand_restored_queue(s.daily.clone())
         }
         .DailyFailed(err_text) => {
             s.daily_loading = false
@@ -655,6 +761,7 @@ pub fn State.apply(mut s: State, move msg: Msg) {
                 s.remote_liked = ids
                 s.remote_liked_offset = page.offset + page.limit
             }
+            s.maybe_expand_restored_queue(s.remote_liked.clone())
         }
         .LikedPageFailed(err_text) => {
             s.remote_liked_loading = false
@@ -674,6 +781,7 @@ pub fn State.apply(mut s: State, move msg: Msg) {
                 s.active_pl_tracks = ids
                 s.active_pl_offset = page.offset + page.limit
             }
+            s.maybe_expand_restored_queue(s.active_pl_tracks.clone())
         }
         .PlaylistPageFailed { playlist_id, message } => {
             if playlist_id != s.active_pl_id { return }
@@ -772,10 +880,28 @@ pub fn State.apply(mut s: State, move msg: Msg) {
             s.play.error = message.clone()
             s.toast = message
         }
-        .PrefetchReady { song_id, stream } => {
-            s.audio_cmds.push(.Prepare { song_id, url: stream.url, seq: s.play.load_seq + 1 })
+        .PrefetchReady { song_id, for_seq, stream } => {
+            if for_seq != s.play.load_seq || song_id != s.next_track_id() || song_id == s.now_id() {
+                return
+            }
+            let prep_seq = s.next_seq()
+            s.play.prepared_seq = prep_seq
+            s.play.prepared_song_id = song_id.clone()
+            s.audio_cmds.push(.Prepare { song_id, url: stream.url, seq: prep_seq })
         }
         .EngineTick { status, pos_ms, dur_ms, seq, error } => {
+            if s.play.prepared_seq != 0 && seq == s.play.prepared_seq {
+                if s.enter_prepared_track(seq, status, pos_ms, dur_ms, error) {
+                    if status == .Ended {
+                        if s.queue.advance(false) is .Some(idx) {
+                            s.start_track(idx)
+                        } else {
+                            s.play.status = .Ended
+                        }
+                    }
+                }
+                return
+            }
             if seq != 0 && seq != s.play.load_seq { return }
             let was_ended = s.play.status == .Ended
             s.play.status = status

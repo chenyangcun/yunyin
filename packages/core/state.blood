@@ -8,6 +8,9 @@ pub struct PlayState {
     pub volume: u8 = 80
     pub muted: bool = false
     pub load_seq: u64 = 0
+    pub seq_gen: u64 = 0
+    pub prepared_seq: u64 = 0
+    pub prepared_song_id: str = ""
     pub error: str = ""
 }
 
@@ -27,7 +30,7 @@ pub enum Work {
     LoadArtist { name: str },
     LoadLyrics { song_id: str },
     ResolveAndPlay { song_id: str, seq: u64 },
-    Prefetch { song_id: str },
+    Prefetch { song_id: str, for_seq: u64 },
 }
 
 pub struct PaletteItem {
@@ -139,6 +142,7 @@ pub struct State {
 
     pub work: Vec<Work> = []
     pub audio_cmds: Vec<AudioCmd> = []
+    pub queue_restored_single: bool = false
 }
 
 pub enum AudioCmd {
