@@ -1,0 +1,72 @@
+namespace core
+
+pub struct Library {
+    pub tracks: Vec<Track> = []
+    pub by_id: Map<str, u32> = Map.new()
+    pub liked: Vec<u32> = []
+    pub playlists: Vec<Playlist> = []
+    pub unsaved: bool = false
+}
+
+pub fn Library.intern(mut lib: Library, track: Track) -> u32 {
+    if !track.id.is_empty() {
+        if lib.by_id.lookup(track.id) is .Some(idx) {
+            let slot = idx.to_u64()
+            if slot < lib.tracks.len() {
+                if !track.title.is_empty() { lib.tracks[slot].title = track.title.clone() }
+                if !track.artist.is_empty() { lib.tracks[slot].artist = track.artist.clone() }
+                if !track.album.is_empty() { lib.tracks[slot].album = track.album.clone() }
+                if track.duration_ms > 0 { lib.tracks[slot].duration_ms = track.duration_ms }
+                if !track.cover_url.is_empty() { lib.tracks[slot].cover_url = track.cover_url.clone() }
+                if !track.stream_url.is_empty() { lib.tracks[slot].stream_url = track.stream_url.clone() }
+                lib.tracks[slot].playable = track.playable
+            }
+            return idx
+        }
+    }
+    let idx = lib.tracks.len().to_u32()
+    if !track.id.is_empty() {
+        lib.by_id.insert(track.id.clone(), idx)
+    }
+    lib.tracks.push(track.clone())
+    idx
+}
+
+pub fn Library.track(lib: Library, idx: u32) -> Option<view Track> {
+    lib.tracks.get_view(idx.to_u64())
+}
+
+pub fn Library.track_cloned(lib: Library, idx: u32) -> Option<Track> {
+    lib.tracks.get_cloned(idx.to_u64())
+}
+
+pub fn Library.is_liked(lib: Library, idx: u32) -> bool {
+    for id in lib.liked {
+        if id == idx { return true }
+    }
+    false
+}
+
+pub fn Library.toggle_like(mut lib: Library, idx: u32) -> bool {
+    let next: Vec<u32> = []
+    let removed = false
+    for id in lib.liked {
+        if id == idx {
+            removed = true
+        } else {
+            next.push(id)
+        }
+    }
+    if !removed { next.push(idx) }
+    lib.liked = next
+    lib.unsaved = true
+    !removed
+}
+
+pub fn Library.intern_all(mut lib: Library, tracks: Vec<Track>) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for t in tracks {
+        out.push(lib.intern(t))
+    }
+    out
+}

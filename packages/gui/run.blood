@@ -1,0 +1,270 @@
+namespace gui
+
+priv const COVER_WORKERS: u64 = 4
+priv const QR_POLL_NS: u64 = 2_000_000_000
+priv const TOAST_NS: u64 = 2_600_000_000
+
+struct Runtime {
+    lanes: lanes.Lanes
+    cover_wants: std.sync.Channel<CoverWant>
+    cover_done: std.sync.Channel<CoverDone>
+    wake: Wake
+    save_dir: str
+}
+
+priv fn Runtime.release(move rt: Runtime) {
+    let Runtime { lanes: l, cover_wants, cover_done, .. } = move rt
+    lanes.Lanes.release(move l)
+    std.sync.Channel.release(move cover_wants)
+    std.sync.Channel.release(move cover_done)
+}
+
+priv fn Runtime.flush_core(rt: Runtime, mut s: State) needs { std.sys.Fs } {
+    let work = std.mem.replace(mut s.core.work, [])
+    for w in move work {
+        rt.lanes.send_work(move w)
+    }
+    let acmds = std.mem.replace(mut s.core.audio_cmds, [])
+    for c in move acmds {
+        rt.lanes.send_audio(move c)
+    }
+    s.core.keep_likes(rt.save_dir)
+    if s.core.ai_config_dirty {
+        s.core.ai_config_dirty = false
+        api.save_ai_config(rt.save_dir, api.AiConfig {
+            api_base: s.core.ai_api_base.clone()
+            api_key: s.core.ai_api_key.clone()
+            model: s.core.ai_model.clone()
+        })
+    }
+    if s.core.ai_history_dirty {
+        s.core.ai_history_dirty = false
+        let entries: Vec<api.AiHistoryEntry> = []
+        for h in s.core.ai_history {
+            entries.push(api.AiHistoryEntry {
+                role: h.role.clone()
+                content: h.content.clone()
+                raw_reply: h.raw_reply.clone()
+                title: h.title.clone()
+                description: h.description.clone()
+                track_count: h.track_count
+                tracks: h.tracks.clone()
+                trace: h.trace.clone()
+            })
+        }
+        api.save_ai_history(rt.save_dir, entries)
+    }
+}
+
+priv fn Runtime.handle_msg(rt: Runtime, mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    s.now_ns = std.sys.Clock.now()
+    match move msg {
+        .Pump => {
+            rt.wake.hush()
+            let news: Vec<core.Msg> = []
+            let _ = rt.lanes.inbox.drain(mut news)
+            let was_toast = s.core.toast.clone()
+            let prev_turns = s.core.ai_history.len()
+            for m in move news {
+                s.core.apply(move m)
+            }
+            if s.core.ai_history.len() != prev_turns {
+                if s.core.ai_history.is_empty() { s.expanded_traces.clear() }
+                s.chat_scroll_y = s.chat_max_scroll()
+            }
+            if s.core.toast != was_toast && !s.core.toast.is_empty() {
+                s.toast_hide_ns = s.now_ns + TOAST_NS
+                cmds.after(std.time.millis(2_600), .Tick)
+            }
+            if s.core.qr.active && !s.core.qr.unikey.is_empty() && s.qr_next_poll_ns == 0 {
+                s.qr_next_poll_ns = s.now_ns + QR_POLL_NS
+                cmds.after(std.time.millis(2_000), .Tick)
+            }
+        }
+        .Tick => {
+            if !s.core.toast.is_empty() && s.toast_hide_ns > 0 && s.now_ns >= s.toast_hide_ns {
+                s.core.toast = ""
+                s.toast_hide_ns = 0
+            }
+            if s.core.qr.active && !s.core.qr.unikey.is_empty() && s.qr_next_poll_ns > 0 && s.now_ns >= s.qr_next_poll_ns {
+                s.core.apply(.PollQr)
+                s.qr_next_poll_ns = s.now_ns + QR_POLL_NS
+                cmds.after(std.time.millis(2_000), .Tick)
+            }
+        }
+        .Resized { w, h, scale } => {
+            s.w = std.f32.max(w, 400.0)
+            s.h = std.f32.max(h, 300.0)
+            s.scale = std.f32.max(scale, 1.0)
+        }
+        .Scroll(dy) => {
+            let row_h: f32 = 58.0
+            let total_h = s.current_tracks().len().to_f32() * row_h
+            let vis_h = std.f32.max(s.content_h() - 150.0, 120.0)
+            let max_y = std.f32.max(total_h - vis_h, 0.0)
+            s.scroll_y = std.f32.clamp(s.scroll_y + dy, 0.0, max_y)
+        }
+        .QueueScroll(dy) => {
+            s.queue_scroll_y = std.f32.clamp(s.queue_scroll_y + dy, 0.0, s.queue_max_scroll())
+        }
+        .ChatScroll(dy) => {
+            s.chat_scroll_y = std.f32.clamp(s.chat_scroll_y + dy, 0.0, s.chat_max_scroll())
+        }
+        .ToggleTrace(turn_idx) => {
+            let next: Vec<u64> = []
+            let removed = false
+            for id in s.expanded_traces {
+                if id == turn_idx { removed = true } else { next.push(id) }
+            }
+            if !removed { next.push(turn_idx) }
+            s.expanded_traces = next
+            s.chat_scroll_y = std.f32.clamp(s.chat_scroll_y, 0.0, s.chat_max_scroll())
+        }
+        .ToggleStage => {
+            s.staged = !s.staged
+        }
+        .Scrub(r) => {
+            s.held_scrub = .Some(std.f32.clamp(r, 0.0, 1.0))
+        }
+        .ScrubEnd(r) => {
+            let clamped = std.f32.clamp(r, 0.0, 1.0)
+            s.held_scrub = .None
+            if s.core.play.dur_ms > 0 {
+                let target = (clamped.to_f64() * s.core.play.dur_ms.to_f64()).to_u64()
+                s.core.apply(.SeekTo(target))
+            }
+        }
+        .ScrubCancel => {
+            s.held_scrub = .None
+        }
+        .SetVol(r) => {
+            let pct = std.f32.round(std.f32.clamp(r, 0.0, 1.0) * 100.0).to_u8()
+            s.core.apply(.SetVolume(pct))
+        }
+        .Escape => {
+            if s.core.qr.active { s.core.apply(.CloseLogin) }
+            else if s.core.ai_modal_open { s.core.apply(.CloseAiConfig) }
+            else if s.core.palette_open { s.core.apply(.ClosePalette) }
+            else if s.staged { s.staged = false }
+        }
+        .Core(cm) => {
+            let was_page = s.core.page
+            let was_toast = s.core.toast.clone()
+            let prev_turns = s.core.ai_history.len()
+            s.core.apply(move cm)
+            if s.core.page != was_page { s.scroll_y = 0.0 }
+            if s.core.ai_history.len() != prev_turns {
+                if s.core.ai_history.is_empty() { s.expanded_traces.clear() }
+                s.chat_scroll_y = s.chat_max_scroll()
+            }
+            s.queue_scroll_y = std.f32.clamp(s.queue_scroll_y, 0.0, s.queue_max_scroll())
+            if s.core.toast != was_toast && !s.core.toast.is_empty() {
+                s.toast_hide_ns = s.now_ns + TOAST_NS
+                cmds.after(std.time.millis(2_600), .Tick)
+            }
+            if !s.core.qr.active { s.qr_next_poll_ns = 0 }
+        }
+    }
+    rt.flush_core(mut s)
+}
+
+priv fn sync_textures(mut r: ui.app.Runner<ui.app.Main, Msg>, rt: Runtime, mut look: Covers, s: State) needs { ui.WindowHost, api.Crypto } {
+    let changed = false
+    let _ = r.with_window(ui.app.MAIN) { mut w =>
+        let done: Vec<CoverDone> = []
+        let _ = rt.cover_done.drain(mut done)
+        for d in move done {
+            if look.apply_done(mut w, move d) { changed = true }
+        }
+        for want in look.drain_wants() {
+            let _ = rt.cover_wants.try_send(want.clone())
+        }
+        if s.core.qr.active && !s.core.qr.qr_url.is_empty() && s.core.qr.unikey != look.qr_key {
+            if decode_qr_rgba(s.core.qr.qr_url) is .Some((px, qw, qh)) {
+                if !look.qr_id.is_none() { w.release_image(look.qr_id) }
+                look.qr_id = w.upload_image(px, qw.to_u64(), qh.to_u64())
+                look.qr_key = s.core.qr.unikey.clone()
+                changed = true
+            }
+        }
+        if !s.core.qr.active && !look.qr_id.is_none() {
+            w.release_image(look.qr_id)
+            look.qr_id = ui.ImageId.none()
+            look.qr_key = ""
+            changed = true
+        }
+    }
+    if changed { r.invalidate(ui.app.MAIN) }
+}
+
+priv fn window_loop(mut s: State, rt: Runtime, fonts_dir: str) -> u8 needs { ui.WindowHost, Glass, api.Crypto, std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    Glass.settle()
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    install_fonts(mut r, fonts_dir)
+    let look = Covers.new(1.0)
+    defer look.close()
+    while !s.quit {
+        let more = r.next(
+            mut s,
+            { _s, mut sh =>
+                let size = ui.Size.new(1280.0, 800.0)
+                sh.window_with(ui.app.MAIN, "云音 · yunyin", ui.app.WindowSpec { kind: .Standard { initial_size: size, min: .Some(ui.Size.new(760.0, 520.0)) }, capacity: 1024 })
+                sh.on_change { i => .Resized { w: i.w, h: i.h, scale: i.scale } }
+                sh.fd(rt.wake.read, .Pump)
+            },
+            { _id, s, mut v => draw(mut v, look, s) },
+            { mut s, move m, mut c => rt.handle_msg(mut s, move m, mut c) },
+        )
+        if !more { break }
+        if r.is_open(ui.app.MAIN) {
+            look.scale = s.scale
+            sync_textures(mut r, rt, mut look, s)
+        }
+    }
+    0
+}
+
+pub fn run_app(move s: State, session: api.Session, fonts_dir: str, save_dir: str) -> u8 needs { ui.WindowHost, std.sys.Host, std.sys.ProcSys, std.os.Libc, http.Client, api.Crypto, audio.Native, Glass, std.tasks.Tasks } {
+    Glass.keep_title_bar()
+    let rt = Runtime {
+        lanes: lanes.Lanes.open()
+        cover_wants: std.sync.Channel.unbounded()
+        cover_done: std.sync.Channel.unbounded()
+        wake: Wake.open()
+        save_dir: save_dir.clone()
+    }
+    defer rt.release()
+    // Kick off initial data fetches
+    s.core.apply(.RefreshStatus)
+    s.core.apply(.RefreshDaily)
+    s.core.apply(.RefreshFm)
+    s.core.apply(.RefreshPlaylists)
+    s.core.apply(.RefreshLiked)
+    rt.flush_core(mut s)
+
+    let init_vol = s.core.play.volume
+    let init_muted = s.core.play.muted
+    let status: u8 = 0
+
+    provide { FromWindow(rt.wake) } {
+        scope {
+            let w_lib = fork { lanes.run_channel_worker(session, rt.lanes.library, rt.lanes.inbox) }
+            let w_fast = fork { lanes.run_channel_worker(session, rt.lanes.fast, rt.lanes.inbox) }
+            let w_words = fork { lanes.run_channel_worker(session, rt.lanes.words, rt.lanes.inbox) }
+            let w_audio = fork { lanes.audio_worker(false, init_vol, init_muted, rt.lanes) }
+            let w_covers = [fork { cover_worker(rt.cover_wants, rt.cover_done, rt.wake) } for _ in 0u64..COVER_WORKERS]
+            status = window_loop(mut s, rt, fonts_dir)
+            rt.lanes.close()
+            std.sync.Channel.close(rt.cover_wants)
+            s.core.save_dir(save_dir)
+            std.os.exit(status)
+            let _ = w_lib.join()
+            let _ = w_fast.join()
+            let _ = w_words.join()
+            let _ = w_audio.join()
+            for w in move w_covers { let _ = w.join() }
+        }
+    }
+    status
+}

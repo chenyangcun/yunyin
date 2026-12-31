@@ -1,0 +1,83 @@
+namespace gui
+
+// On macOS, use Blood's built-in CoreText system faces (0..3, 6):
+// CoreText pairs SF Pro (with optical sizing) and PingFang SC at each matching weight,
+// which is dramatically sharper on dark Retina UI than overriding with STHeiti Light.ttc.
+pub const TITLES: u8 = 3
+pub const REGULAR: u8 = 0
+pub const MEDIUM: u8 = 1
+pub const HALF: u8 = 2
+pub const BOLD: u8 = 3
+pub const DIGITS: u8 = 6
+
+pub const BACK: u32 = 0x0a0708
+pub const SIDE: u32 = 0x070505
+pub const BAR: u32 = 0x0e0a0b
+pub const RAISED: u32 = 0x171213
+pub const CARD: u32 = 0x140f10
+pub const TEXT: u32 = 0xf6f0f0
+pub const DIM: u32 = 0xb5aaac
+pub const FAINT: u32 = 0x8b7f81
+pub const BLOOD: u32 = 0xe0122f
+pub const BRIGHT: u32 = 0xff3550
+pub const DEFAULT_TINT: u32 = 0x4a0d18
+
+pub const TOP_H: f32 = 64.0
+pub const BAR_H: f32 = 82.0
+pub const SIDE_FULL: f32 = 232.0
+pub const SIDE_MINI: f32 = 72.0
+pub const RIGHT_W: f32 = 340.0
+
+pub fn pick_cjk_font(bold: bool) -> Option<str> needs { std.sys.Fs } {
+    if on_mac() { return .Some("System UI (SF Pro + PingFang SC)") }
+    let candidates: Vec<str> = if bold {
+        [
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+            "/usr/share/fonts/noto-cjk/NotoSansCJK-Bold.ttc",
+        ]
+    } else {
+        [
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+        ]
+    }
+    for p in candidates {
+        if (std.sys.Fs.exists(p) ?? false) {
+            return .Some(p.clone())
+        }
+    }
+    .None
+}
+
+pub fn install_fonts<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>, dir: str) needs { ui.WindowHost, std.sys.Fs } {
+    if on_mac() {
+        // Leave system faces 0..3 and 6 unbound so CoreText uses native SF Pro + PingFang SC.
+        return
+    }
+    let reg = pick_cjk_font(false) ?? "$dir/geist-regular.ttf"
+    let med = pick_cjk_font(true) ?? "$dir/geist-medium.ttf"
+    r.font(REGULAR, reg, 0u8)
+    r.font(MEDIUM, med, 1u8)
+    r.font(HALF, med, 2u8)
+    r.font(BOLD, med, 3u8)
+    r.font(DIGITS, "$dir/geist-regular.ttf", 0u8)
+}
+
+pub fn ink(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+pub fn ink_a(rgb: u32, a: f32) -> ui.Color { ui.Color.from_rgb(rgb, a) }
+pub fn white(a: f32) -> ui.Color { ui.Color.from_rgb(0xffffff, a * a) }
+pub fn mix(a: ui.Color, b: ui.Color, t: f32) -> ui.Color { ui.Color.mix_srgb(a, b, t) }
+pub fn px(n: f32) -> ui.Sizing { .Fixed { pt: n } }
+pub fn pad(left: f32, top: f32, right: f32, bottom: f32) -> ui.Insets { ui.Insets { left, top, right, bottom } }
+
+pub fn type_of(size: f32, face: u8, rgb: u32) -> ui.Style {
+    ui.Style { color: .Some(ink(rgb)), font: ui.Font.sized(size, face) }
+}
+
+pub fn digits(size: f32, rgb: u32, align: ui.TextAlign) -> ui.Style {
+    ui.Style { color: .Some(ink(rgb)), font: ui.Font.aligned(size, DIGITS, align) }
+}
+
+pub fn bare() -> ui.Style { ui.Style { bg: .Some(ui.Color.clear()) } }
+pub fn on_mac() -> bool { std.os.target() == .MacOs }
+pub fn chord(letter: str) -> str { if on_mac() { "⌘$letter" } else { "Ctrl+$letter" } }

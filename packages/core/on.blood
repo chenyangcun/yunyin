@@ -1,0 +1,794 @@
+namespace core
+
+pub enum Msg {
+    GoPage(Page),
+    ToggleDrawer(Drawer),
+    ToggleSide,
+    SetQuery(str),
+    SubmitSearch,
+    SendAiPrompt(str),
+    ToggleAiMode,
+    GenerateAiPlaylist,
+    OpenAiConfig,
+    CloseAiConfig,
+    SetAiBase(str),
+    SetAiKey(str),
+    SetAiModel(str),
+    ApplyAiPreset { api_base: str, model: str },
+    SaveAiConfig,
+    TestAiConfig,
+    SaveAiResultsAsPlaylist,
+    SaveAiTurnPlaylist(u64),
+    PlayAiTurn { turn_idx: u64, at: u64 },
+    ClearAiChat,
+    DeleteLocalPlaylist(u32),
+    OpenArtist(str),
+    RefreshDaily,
+    RefreshFm,
+    RefreshPlaylists,
+    RefreshLiked,
+    LoadMoreLiked,
+    RefreshActivePlaylist,
+    LoadMorePlaylist,
+    ToggleFilterUnplayable,
+    PlayList { items: Vec<u32>, at: u64 },
+    PlayTrack { idx: u32 },
+    PlayQueuePos(u64),
+    RemoveQueuePos(u64),
+    AppendQueue(u32),
+    PlayNext(u32),
+    ClearQueue,
+    TogglePlay,
+    NextTrack,
+    PrevTrack,
+    SeekTo(u64),
+    SetVolume(u8),
+    ToggleMute,
+    ToggleShuffle,
+    CycleRepeat,
+    ToggleLike(u32),
+    ToggleLikeCurrent,
+    OpenLogin,
+    CloseLogin,
+    PollQr,
+    Logout,
+    RefreshStatus,
+    OpenPalette,
+    ClosePalette,
+    SetPaletteQuery(str),
+    RunPalette(PaletteCmd),
+    ClearToast,
+
+    // Worker results
+    StatusLoaded(UserProfile),
+    LoggedOut,
+    QrKeyLoaded { unikey: str, qr_url: str },
+    QrKeyFailed(str),
+    QrPolled { code: i64, message: str },
+    DailyLoaded(Vec<Track>),
+    DailyFailed(str),
+    FmLoaded(Vec<Track>),
+    FmFailed(str),
+    PlaylistsLoaded(Vec<RemotePlaylist>),
+    PlaylistsFailed(str),
+    LikedPageLoaded { page: PlaylistTracksPage, append: bool },
+    LikedPageFailed(str),
+    PlaylistPageLoaded { page: PlaylistTracksPage, append: bool },
+    PlaylistPageFailed { playlist_id: str, message: str },
+    SearchLoaded { query: str, tracks: Vec<Track> },
+    SearchFailed { query: str, message: str },
+    AiSearchLoaded { prompt: str, title: str, description: str, raw_reply: str, tracks: Vec<Track>, trace: Vec<str>, create_playlist: bool },
+    AiSearchFailed { prompt: str, message: str, trace: Vec<str> },
+    AiTestDone { ok: bool, message: str },
+    ArtistLoaded { name: str, artist_id: u64, tracks: Vec<Track> },
+    ArtistFailed { name: str, message: str },
+    LyricsLoaded(LyricsResult),
+    LyricsFailed { song_id: str, message: str },
+    StreamResolved { song_id: str, seq: u64, stream: StreamInfo },
+    StreamFailed { song_id: str, seq: u64, message: str },
+    PrefetchReady { song_id: str, stream: StreamInfo },
+
+    // Engine snapshots
+    EngineTick { status: PlayStatus, pos_ms: u64, dur_ms: u64, seq: u64, error: str },
+}
+
+priv fn State.start_track(mut s: State, idx: u32) {
+    let .Some(t) = s.lib.track_cloned(idx) else { return }
+    s.play.load_seq += 1
+    let seq = s.play.load_seq
+    s.play.track = .Some(idx)
+    s.play.status = .Loading
+    s.play.pos_ms = 0
+    s.play.dur_ms = t.duration_ms
+    s.play.error = ""
+    s.lyrics_loading = true
+    s.lyrics_error = ""
+    if s.lyrics.song_id != t.id {
+        s.lyrics = LyricsResult { song_id: t.id.clone(), title: t.title.clone(), artist: t.artist.clone() }
+    }
+    if !t.id.is_empty() {
+        s.work.push(.ResolveAndPlay { song_id: t.id.clone(), seq })
+    } else if !t.stream_url.is_empty() {
+        s.audio_cmds.push(.Play { song_id: t.id.clone(), url: t.stream_url.clone(), seq })
+    } else {
+        s.play.status = .Failed
+        s.play.error = "缺少歌曲 ID"
+        return
+    }
+    if !t.id.is_empty() {
+        s.work.push(.LoadLyrics { song_id: t.id.clone() })
+    }
+    let next_id = s.next_track_id()
+    if !next_id.is_empty() && next_id != t.id {
+        s.work.push(.Prefetch { song_id: next_id })
+    }
+}
+
+pub fn State.apply(mut s: State, move msg: Msg) {
+    match move msg {
+        .GoPage(page) => {
+            s.page = page
+            match page {
+                .Daily => {
+                    if s.daily.is_empty() && !s.daily_loading {
+                        s.daily_loading = true
+                        s.daily_error = ""
+                        s.work.push(.LoadDaily)
+                    }
+                }
+                .Fm => {
+                    if s.fm.is_empty() && !s.fm_loading {
+                        s.fm_loading = true
+                        s.fm_error = ""
+                        s.work.push(.LoadFm)
+                    }
+                }
+                .Liked => {
+                    if s.remote_liked.is_empty() && !s.remote_liked_loading {
+                        s.remote_liked_loading = true
+                        s.remote_liked_error = ""
+                        s.work.push(.LoadLiked { limit: PLAYLIST_PAGE_SIZE, offset: 0, filter_unplayable: s.filter_unplayable, append: false })
+                    }
+                }
+                .Playlist { idx } => {
+                    if s.remote_playlists.get_view(idx.to_u64()) is .Some(pl) {
+                        let pl_id = pl.id.clone()
+                        let pl_name = pl.name.clone()
+                        let same = s.active_pl_id == pl_id
+                        s.active_pl_idx = .Some(idx)
+                        s.active_pl_id = pl_id.clone()
+                        s.active_pl_name = pl_name
+                        if !same || (s.active_pl_tracks.is_empty() && !s.active_pl_loading) {
+                            s.active_pl_tracks.clear()
+                            s.active_pl_total = pl.track_count
+                            s.active_pl_offset = 0
+                            s.active_pl_loading = true
+                            s.active_pl_error = ""
+                            s.work.push(.LoadPlaylist { playlist_id: pl_id, limit: PLAYLIST_PAGE_SIZE, offset: 0, filter_unplayable: s.filter_unplayable, append: false })
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        .ToggleDrawer(d) => {
+            s.drawer = if s.drawer == d { .Hidden } else { d }
+        }
+        .ToggleSide => { s.side_compact = !s.side_compact }
+        .SetQuery(q) => { s.query = q }
+        .SubmitSearch => {
+            let q = s.query.trim()
+            if q.is_empty() { return }
+            s.page = .Search
+            s.search_loading = true
+            s.search_error = ""
+            if s.ai_mode {
+                if s.ai_api_base.trim().is_empty() || s.ai_model.trim().is_empty() {
+                    s.search_loading = false
+                    s.page = .Settings
+                    s.ai_test_status = "请先配置 AI 大模型接口与模型名"
+                    return
+                }
+                s.ai_plan_title = ""
+                s.ai_plan_desc = ""
+                let prior = s.ai_history.clone()
+                s.ai_history.push(AiTurn { role: "user", content: q.clone() })
+                s.ai_history_dirty = true
+                s.query = ""
+                s.work.push(.AiSearch {
+                    prompt: q
+                    history: prior
+                    api_base: s.ai_api_base.clone()
+                    api_key: s.ai_api_key.clone()
+                    model: s.ai_model.clone()
+                    create_playlist: false
+                })
+            } else {
+                s.ai_plan_title = ""
+                s.ai_plan_desc = ""
+                s.work.push(.Search { query: q })
+            }
+        }
+        .SendAiPrompt(text) => {
+            s.page = .Search
+            s.ai_mode = true
+            s.query = text
+            s.apply(.SubmitSearch)
+        }
+        .ToggleAiMode => {
+            s.ai_mode = !s.ai_mode
+            s.toast = if s.ai_mode { "已开启 AI 智能搜索模式" } else { "已切换为普通关键词搜索" }
+        }
+        .GenerateAiPlaylist => {
+            let q = s.query.trim()
+            if q.is_empty() {
+                s.toast = "请先在搜索框输入想要的歌单风格或场景"
+                s.page = .Search
+                s.ai_mode = true
+                return
+            }
+            if s.ai_api_base.trim().is_empty() || s.ai_model.trim().is_empty() {
+                s.page = .Settings
+                s.ai_test_status = "请先配置 AI 大模型接口与模型名"
+                return
+            }
+            s.page = .Search
+            s.ai_mode = true
+            s.search_loading = true
+            s.search_error = ""
+            s.ai_plan_title = ""
+            s.ai_plan_desc = ""
+            let prior = s.ai_history.clone()
+            s.ai_history.push(AiTurn { role: "user", content: q.clone() })
+            s.ai_history_dirty = true
+            s.query = ""
+            s.work.push(.AiSearch {
+                prompt: q
+                history: prior
+                api_base: s.ai_api_base.clone()
+                api_key: s.ai_api_key.clone()
+                model: s.ai_model.clone()
+                create_playlist: true
+            })
+        }
+        .OpenAiConfig => {
+            s.page = .Settings
+            s.ai_modal_open = false
+            s.ai_testing = false
+            s.ai_test_status = ""
+        }
+        .CloseAiConfig => {
+            s.ai_modal_open = false
+            if s.page == .Settings { s.page = .Search }
+        }
+        .SetAiBase(v) => { s.ai_api_base = v }
+        .SetAiKey(v) => { s.ai_api_key = v }
+        .SetAiModel(v) => { s.ai_model = v }
+        .ApplyAiPreset { api_base, model } => {
+            s.ai_api_base = api_base
+            s.ai_model = model
+        }
+        .SaveAiConfig => {
+            s.ai_config_dirty = true
+            s.ai_modal_open = false
+            s.toast = "AI 模型配置已保存"
+        }
+        .TestAiConfig => {
+            s.ai_config_dirty = true
+            s.ai_testing = true
+            s.ai_test_status = "正在测试连通性..."
+            s.work.push(.TestAi {
+                api_base: s.ai_api_base.clone()
+                api_key: s.ai_api_key.clone()
+                model: s.ai_model.clone()
+            })
+        }
+        .SaveAiResultsAsPlaylist => {
+            if s.search_results.is_empty() {
+                s.toast = "当前没有可保存的搜索结果"
+                return
+            }
+            let pl_name = if !s.ai_plan_title.is_empty() {
+                s.ai_plan_title.clone()
+            } else if !s.query.trim().is_empty() {
+                "AI · ${s.query.trim()}"
+            } else {
+                "AI 自定义歌单"
+            }
+            let idx = s.lib.playlists.len().to_u32()
+            s.lib.playlists.push(Playlist { name: pl_name.clone(), tracks: s.search_results.clone() })
+            s.lib.unsaved = true
+            s.page = .LocalPlaylist { idx }
+            s.toast = "已保存歌单「$pl_name」"
+        }
+        .SaveAiTurnPlaylist(turn_idx) => {
+            let .Some(turn) = s.ai_history.get_cloned(turn_idx) else { return }
+            if turn.tracks.is_empty() { return }
+            let ids = s.lib.intern_all(turn.tracks)
+            let pl_name = if !turn.title.is_empty() { turn.title.clone() } else { "AI 自定义歌单" }
+            let idx = s.lib.playlists.len().to_u32()
+            s.lib.playlists.push(Playlist { name: pl_name.clone(), tracks: ids })
+            s.lib.unsaved = true
+            s.toast = "已保存歌单「$pl_name」"
+            s.page = .LocalPlaylist { idx }
+        }
+        .PlayAiTurn { turn_idx, at } => {
+            let .Some(turn) = s.ai_history.get_cloned(turn_idx) else { return }
+            if turn.tracks.is_empty() { return }
+            let ids = s.lib.intern_all(turn.tracks)
+            if at >= ids.len() { return }
+            s.queue.start(ids, at)
+            if s.queue.current() is .Some(idx) {
+                s.start_track(idx)
+            }
+        }
+        .ClearAiChat => {
+            s.ai_history.clear()
+            s.ai_history_dirty = true
+            s.ai_plan_title = ""
+            s.ai_plan_desc = ""
+            s.search_results.clear()
+            s.query = ""
+            s.toast = "已开启新对话（历史歌单已保留）"
+        }
+        .DeleteLocalPlaylist(idx) => {
+            let at = idx.to_u64()
+            if at >= s.lib.playlists.len() { return }
+            let next: Vec<Playlist> = []
+            for i in 0..s.lib.playlists.len() {
+                if i != at { next.push(s.lib.playlists[i].clone()) }
+            }
+            s.lib.playlists = next
+            s.lib.unsaved = true
+            if s.page == (.LocalPlaylist { idx }) { s.page = .Daily }
+            s.toast = "已删除自定义歌单"
+        }
+        .OpenArtist(name) => {
+            let n = name.trim()
+            if n.is_empty() { return }
+            s.page = .Artist
+            s.artist_name = n.clone()
+            s.artist_loading = true
+            s.artist_error = ""
+            s.artist_results.clear()
+            s.work.push(.LoadArtist { name: n })
+        }
+        .RefreshDaily => {
+            s.daily_loading = true
+            s.daily_error = ""
+            s.work.push(.LoadDaily)
+        }
+        .RefreshFm => {
+            s.fm_loading = true
+            s.fm_error = ""
+            s.work.push(.LoadFm)
+        }
+        .RefreshPlaylists => {
+            s.playlists_loading = true
+            s.playlists_error = ""
+            s.work.push(.LoadPlaylists)
+        }
+        .RefreshLiked => {
+            s.remote_liked_loading = true
+            s.remote_liked_error = ""
+            s.remote_liked_offset = 0
+            s.work.push(.LoadLiked { limit: PLAYLIST_PAGE_SIZE, offset: 0, filter_unplayable: s.filter_unplayable, append: false })
+        }
+        .LoadMoreLiked => {
+            if s.remote_liked_loading || s.remote_liked_offset >= s.remote_liked_total { return }
+            s.remote_liked_loading = true
+            s.remote_liked_error = ""
+            s.work.push(.LoadLiked { limit: PLAYLIST_PAGE_SIZE, offset: s.remote_liked_offset, filter_unplayable: s.filter_unplayable, append: true })
+        }
+        .RefreshActivePlaylist => {
+            if s.active_pl_id.is_empty() { return }
+            s.active_pl_loading = true
+            s.active_pl_error = ""
+            s.active_pl_offset = 0
+            s.work.push(.LoadPlaylist { playlist_id: s.active_pl_id.clone(), limit: PLAYLIST_PAGE_SIZE, offset: 0, filter_unplayable: s.filter_unplayable, append: false })
+        }
+        .LoadMorePlaylist => {
+            if s.active_pl_loading || s.active_pl_id.is_empty() || s.active_pl_offset >= s.active_pl_total { return }
+            s.active_pl_loading = true
+            s.active_pl_error = ""
+            s.work.push(.LoadPlaylist { playlist_id: s.active_pl_id.clone(), limit: PLAYLIST_PAGE_SIZE, offset: s.active_pl_offset, filter_unplayable: s.filter_unplayable, append: true })
+        }
+        .ToggleFilterUnplayable => {
+            s.filter_unplayable = !s.filter_unplayable
+            s.toast = if s.filter_unplayable { "已开启：仅显示可播歌曲" } else { "已显示全部歌曲（含灰歌）" }
+            match s.page {
+                .Liked => s.apply(.RefreshLiked)
+                .Playlist { .. } => s.apply(.RefreshActivePlaylist)
+                _ => {}
+            }
+        }
+        .PlayList { items, at } => {
+            if items.is_empty() { return }
+            s.queue.start(items, at)
+            if s.queue.current() is .Some(idx) {
+                s.start_track(idx)
+            }
+        }
+        .PlayTrack { idx } => {
+            s.queue.start([idx], 0)
+            s.start_track(idx)
+        }
+        .PlayQueuePos(pos) => {
+            if s.queue.jump(pos) is .Some(idx) {
+                s.start_track(idx)
+            }
+        }
+        .RemoveQueuePos(pos) => {
+            s.queue.remove_at(pos)
+        }
+        .AppendQueue(idx) => {
+            s.queue.append(idx)
+            s.toast = "已添加到播放队列"
+        }
+        .PlayNext(idx) => {
+            s.queue.play_next(idx)
+            s.toast = "将在下一首播放"
+        }
+        .ClearQueue => {
+            s.queue.clear()
+            s.audio_cmds.push(.Stop)
+            s.play.status = .Stopped
+            s.play.track = .None
+            s.play.pos_ms = 0
+            s.play.dur_ms = 0
+        }
+        .TogglePlay => {
+            match s.play.status {
+                .Playing => {
+                    s.play.status = .Paused
+                    s.audio_cmds.push(.SetPaused(true))
+                }
+                .Paused => {
+                    s.play.status = .Playing
+                    s.audio_cmds.push(.SetPaused(false))
+                }
+                .Stopped | .Ended | .Failed => {
+                    if s.play.track is .Some(idx) {
+                        s.start_track(idx)
+                    } else if !s.daily.is_empty() {
+                        s.queue.start(s.daily.clone(), 0)
+                        if s.queue.current() is .Some(idx) { s.start_track(idx) }
+                    }
+                }
+                .Loading => {}
+            }
+        }
+        .NextTrack => {
+            if s.queue.advance(true) is .Some(idx) {
+                s.start_track(idx)
+            } else if s.page == .Fm {
+                s.fm_loading = true
+                s.work.push(.LoadFm)
+            }
+        }
+        .PrevTrack => {
+            if s.play.pos_ms > 5_000 {
+                s.play.pos_ms = 0
+                s.audio_cmds.push(.SeekMs(0))
+            } else if s.queue.prev() is .Some(idx) {
+                s.start_track(idx)
+            }
+        }
+        .SeekTo(ms) => {
+            let clamped = if s.play.dur_ms > 0 { std.num.min(ms, s.play.dur_ms) } else { ms }
+            s.play.pos_ms = clamped
+            s.audio_cmds.push(.SeekMs(clamped))
+        }
+        .SetVolume(pct) => {
+            let v = std.num.min(pct, 100)
+            s.play.volume = v
+            if v > 0 { s.play.muted = false }
+            s.audio_cmds.push(.SetVolume { pct: v, muted: s.play.muted })
+        }
+        .ToggleMute => {
+            s.play.muted = !s.play.muted
+            s.audio_cmds.push(.SetVolume { pct: s.play.volume, muted: s.play.muted })
+        }
+        .ToggleShuffle => {
+            s.queue.toggle_shuffle()
+            s.toast = if s.queue.shuffle { "随机播放已开启" } else { "顺序播放" }
+        }
+        .CycleRepeat => {
+            s.queue.cycle_repeat()
+            s.toast = match s.queue.repeat {
+                .Off => "列表播完停止"
+                .All => "列表循环"
+                .One => "单曲循环"
+            }
+        }
+        .ToggleLike(idx) => {
+            let liked = s.lib.toggle_like(idx)
+            s.toast = if liked { "已加入我喜欢的音乐" } else { "已取消喜欢" }
+        }
+        .ToggleLikeCurrent => {
+            if s.play.track is .Some(idx) {
+                let liked = s.lib.toggle_like(idx)
+                s.toast = if liked { "已加入我喜欢的音乐" } else { "已取消喜欢" }
+            }
+        }
+        .OpenLogin => {
+            s.qr = QrLogin { active: true, message: "正在获取二维码..." }
+            s.work.push(.LoadQrKey)
+        }
+        .CloseLogin => {
+            s.qr.active = false
+            s.qr.unikey = ""
+        }
+        .PollQr => {
+            if s.qr.active && !s.qr.unikey.is_empty() {
+                s.work.push(.PollQr { unikey: s.qr.unikey.clone() })
+            }
+        }
+        .Logout => {
+            s.qr.active = false
+            s.qr.unikey = ""
+            s.qr.qr_url = ""
+            s.work.push(.Logout)
+        }
+        .RefreshStatus => {
+            s.work.push(.LoadStatus)
+        }
+        .OpenPalette => {
+            s.palette_open = true
+            s.palette_query = ""
+            s.palette_sel = 0
+        }
+        .ClosePalette => {
+            s.palette_open = false
+        }
+        .SetPaletteQuery(q) => {
+            s.palette_query = q
+            s.palette_sel = 0
+        }
+        .RunPalette(cmd) => {
+            s.palette_open = false
+            let next_msg: Msg = match cmd {
+                .GoDaily => .GoPage(.Daily)
+                .GoFm => .GoPage(.Fm)
+                .GoSearch => .GoPage(.Search)
+                .GoLiked => .GoPage(.Liked)
+                .TogglePlay => .TogglePlay
+                .NextTrack => .NextTrack
+                .PrevTrack => .PrevTrack
+                .ToggleShuffle => .ToggleShuffle
+                .CycleRepeat => .CycleRepeat
+                .ToggleLyrics => .ToggleDrawer(.Lyrics)
+                .ToggleQueue => .ToggleDrawer(.Queue)
+                .RefreshDaily => .RefreshDaily
+                .RefreshFm => .RefreshFm
+                .RefreshPlaylists => .RefreshPlaylists
+                .OpenLogin => .OpenLogin
+                .Logout => .Logout
+                .ToggleAiMode => .ToggleAiMode
+                .OpenAiConfig => .OpenAiConfig
+                .SaveAiPlaylist => .SaveAiResultsAsPlaylist
+                .ClearAiChat => .ClearAiChat
+            }
+            s.apply(move next_msg)
+        }
+        .ClearToast => { s.toast = "" }
+        .StatusLoaded(profile) => {
+            s.user = profile
+        }
+        .LoggedOut => {
+            s.user = UserProfile {}
+            s.daily.clear()
+            s.fm.clear()
+            s.remote_playlists.clear()
+            s.remote_liked.clear()
+            s.remote_liked_total = 0
+            s.remote_liked_offset = 0
+            s.active_pl_id = ""
+            s.active_pl_tracks.clear()
+            s.active_pl_total = 0
+            s.toast = "已退出网易云登录"
+        }
+        .QrKeyLoaded { unikey, qr_url } => {
+            if s.qr.active {
+                s.qr.unikey = unikey
+                s.qr.qr_url = qr_url
+                s.qr.code = 801
+                s.qr.message = "请使用网易云音乐 App 扫码登录"
+            }
+        }
+        .QrKeyFailed(err_text) => {
+            s.qr.message = "获取二维码失败：$err_text"
+        }
+        .QrPolled { code, message } => {
+            if !s.qr.active { return }
+            s.qr.code = code
+            s.qr.message = message
+            if code == 803 {
+                s.qr.active = false
+                s.qr.unikey = ""
+                s.qr.qr_url = ""
+                s.toast = "登录成功"
+                s.work.push(.LoadStatus)
+                s.work.push(.LoadDaily)
+                s.work.push(.LoadFm)
+                s.work.push(.LoadPlaylists)
+                s.work.push(.LoadLiked { limit: PLAYLIST_PAGE_SIZE, offset: 0, filter_unplayable: s.filter_unplayable, append: false })
+            }
+        }
+        .DailyLoaded(tracks) => {
+            s.daily_loading = false
+            s.daily_error = ""
+            s.daily = s.lib.intern_all(tracks)
+        }
+        .DailyFailed(err_text) => {
+            s.daily_loading = false
+            s.daily_error = err_text
+        }
+        .FmLoaded(tracks) => {
+            s.fm_loading = false
+            s.fm_error = ""
+            s.fm = s.lib.intern_all(tracks)
+        }
+        .FmFailed(err_text) => {
+            s.fm_loading = false
+            s.fm_error = err_text
+        }
+        .PlaylistsLoaded(list) => {
+            s.playlists_loading = false
+            s.playlists_error = ""
+            s.remote_playlists = list
+        }
+        .PlaylistsFailed(err_text) => {
+            s.playlists_loading = false
+            s.playlists_error = err_text
+        }
+        .LikedPageLoaded { page, append } => {
+            s.remote_liked_loading = false
+            s.remote_liked_error = ""
+            s.remote_liked_id = page.id
+            s.remote_liked_total = page.total
+            let ids = s.lib.intern_all(page.tracks)
+            if append {
+                for tid in ids { s.remote_liked.push(tid) }
+                s.remote_liked_offset = page.offset + page.limit
+            } else {
+                s.remote_liked = ids
+                s.remote_liked_offset = page.offset + page.limit
+            }
+        }
+        .LikedPageFailed(err_text) => {
+            s.remote_liked_loading = false
+            s.remote_liked_error = err_text
+        }
+        .PlaylistPageLoaded { page, append } => {
+            if page.id != s.active_pl_id { return }
+            s.active_pl_loading = false
+            s.active_pl_error = ""
+            if !page.name.is_empty() { s.active_pl_name = page.name }
+            s.active_pl_total = page.total
+            let ids = s.lib.intern_all(page.tracks)
+            if append {
+                for tid in ids { s.active_pl_tracks.push(tid) }
+                s.active_pl_offset = page.offset + page.limit
+            } else {
+                s.active_pl_tracks = ids
+                s.active_pl_offset = page.offset + page.limit
+            }
+        }
+        .PlaylistPageFailed { playlist_id, message } => {
+            if playlist_id != s.active_pl_id { return }
+            s.active_pl_loading = false
+            s.active_pl_error = message
+        }
+        .SearchLoaded { query, tracks } => {
+            if query != s.query.trim() { return }
+            s.search_loading = false
+            s.search_error = ""
+            s.search_results = s.lib.intern_all(tracks)
+        }
+        .SearchFailed { query, message } => {
+            if query != s.query.trim() { return }
+            s.search_loading = false
+            s.search_error = message
+        }
+        .AiSearchLoaded { prompt, title, description, raw_reply, tracks, trace, create_playlist } => {
+            s.search_loading = false
+            s.search_error = ""
+            let ids = s.lib.intern_all(tracks.clone())
+            s.search_results = ids.clone()
+            let final_title = if !title.is_empty() { title.clone() } else { "AI · $prompt" }
+            s.ai_plan_title = final_title.clone()
+            s.ai_plan_desc = description.clone()
+            s.ai_history.push(AiTurn {
+                role: "assistant"
+                content: "$final_title · ${ids.len()} 首"
+                raw_reply
+                title: final_title.clone()
+                description
+                track_count: ids.len()
+                tracks
+                trace
+            })
+            if s.ai_history.len() > 30 {
+                let keep_from = s.ai_history.len() - 30
+                s.ai_history = s.ai_history.slice(keep_from, s.ai_history.len())
+            }
+            s.ai_history_dirty = true
+            if create_playlist && !ids.is_empty() {
+                let idx = s.lib.playlists.len().to_u32()
+                s.lib.playlists.push(Playlist { name: final_title.clone(), tracks: ids })
+                s.lib.unsaved = true
+                s.toast = "已生成并保存歌单「$final_title」"
+            } else {
+                s.toast = "AI 已推荐 ${ids.len()} 首，点击即可播放"
+            }
+        }
+        .AiSearchFailed { prompt: _, message, trace } => {
+            s.search_loading = false
+            s.search_error = message.clone()
+            s.ai_history.push(AiTurn {
+                role: "assistant"
+                content: "请求失败：$message"
+                title: "出错了"
+                trace
+            })
+            s.ai_history_dirty = true
+        }
+        .AiTestDone { ok, message } => {
+            s.ai_testing = false
+            s.ai_test_status = if ok { "✓ 连通成功：$message" } else { "× 连接失败：$message" }
+        }
+        .ArtistLoaded { name, artist_id, tracks } => {
+            if name != s.artist_name { return }
+            s.artist_loading = false
+            s.artist_error = ""
+            s.artist_id = artist_id
+            s.artist_results = s.lib.intern_all(tracks)
+        }
+        .ArtistFailed { name, message } => {
+            if name != s.artist_name { return }
+            s.artist_loading = false
+            s.artist_error = message
+        }
+        .LyricsLoaded(res) => {
+            if res.song_id != s.now_id() { return }
+            s.lyrics_loading = false
+            s.lyrics_error = ""
+            s.lyrics = res
+        }
+        .LyricsFailed { song_id, message } => {
+            if song_id != s.now_id() { return }
+            s.lyrics_loading = false
+            s.lyrics_error = message
+        }
+        .StreamResolved { song_id, seq, stream } => {
+            if seq != s.play.load_seq || song_id != s.now_id() { return }
+            if stream.duration_ms > 0 { s.play.dur_ms = stream.duration_ms }
+            s.audio_cmds.push(.Play { song_id, url: stream.url, seq })
+        }
+        .StreamFailed { song_id, seq, message } => {
+            if seq != s.play.load_seq || song_id != s.now_id() { return }
+            s.play.status = .Failed
+            s.play.error = message.clone()
+            s.toast = message
+        }
+        .PrefetchReady { song_id, stream } => {
+            s.audio_cmds.push(.Prepare { song_id, url: stream.url, seq: s.play.load_seq + 1 })
+        }
+        .EngineTick { status, pos_ms, dur_ms, seq, error } => {
+            if seq != 0 && seq != s.play.load_seq { return }
+            let was_ended = s.play.status == .Ended
+            s.play.status = status
+            s.play.pos_ms = pos_ms
+            if dur_ms > 0 { s.play.dur_ms = dur_ms }
+            if !error.is_empty() { s.play.error = error }
+            if status == .Ended && !was_ended {
+                if s.queue.advance(false) is .Some(idx) {
+                    s.start_track(idx)
+                } else {
+                    s.play.status = .Ended
+                }
+            }
+        }
+    }
+}

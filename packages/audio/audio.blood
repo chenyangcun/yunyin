@@ -1,0 +1,177 @@
+namespace audio
+
+@repr(transparent)
+@derive(Copy)
+pub struct Handle {
+    priv raw: u64
+}
+
+pub shareable extern service Native {
+    fn create(null_output: i32) -> Option<Handle> = "bym_create"
+    fn destroy(h: Handle) = "bym_destroy"
+    fn load(h: Handle, url: std.ffi.CStr, ua: std.ffi.CStr) -> i32 = "bym_load"
+    fn set_paused(h: Handle, paused: i32) = "bym_set_paused"
+    fn stop(h: Handle) = "bym_stop"
+    fn prepare(h: Handle, track: u64, url: std.ffi.CStr, ua: std.ffi.CStr) = "bym_prepare"
+    fn seek_ms(h: Handle, track: u64, target_ms: i64) = "bym_seek_ms"
+    fn set_volume(h: Handle, volume_pct: i32, muted: i32) = "bym_set_volume"
+    fn snapshot(h: Handle, @ptr mut out: [i64]) = "bym_snapshot"
+    fn state_seq(h: Handle) -> u64 = "bym_state_seq"
+    fn wait_change(h: Handle, seen_seq: u64) -> u64 = "bym_wait_change"
+    fn unwatch(h: Handle) = "bym_unwatch"
+    fn wait_done(h: Handle) -> i32 = "bym_wait_done"
+    fn last_error(h: Handle, @ptr mut buf: [u8], cap: i32) -> i32 = "bym_last_error"
+    fn rss_kb() -> u64 = "bym_rss_kb"
+}
+
+@derive(Copy, Eq, Show)
+pub enum EngineState {
+    Stopped,
+    Loading,
+    Playing,
+    Paused,
+    Ended,
+    Failed,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Failure {
+    None,
+    Network,
+    Decode,
+    Output,
+}
+
+@derive(Copy, Eq)
+pub struct Snapshot {
+    pub state: EngineState = .Stopped
+    pub failure: Failure = .None
+    pub pos_ms: u64 = 0
+    pub dur_ms: u64 = 0
+    pub frames_decoded: u64 = 0
+    pub track: u64 = 0
+}
+
+pub linear struct Player {
+    priv handle: Handle
+}
+
+pub fn state_from_code(code: i32) -> EngineState {
+    let table: [EngineState; 6] = [.Stopped, .Loading, .Playing, .Paused, .Ended, .Failed]
+    if code >= 0 && code < 6 {
+        table[code.to_u64()]
+    } else {
+        .Stopped
+    }
+}
+
+pub fn failure_from_code(code: i32) -> Failure {
+    let table: [Failure; 4] = [.None, .Network, .Decode, .Output]
+    if code >= 0 && code < 4 {
+        table[code.to_u64()]
+    } else {
+        .None
+    }
+}
+
+pub fn Snapshot.trouble(s: Snapshot) -> Option<str> {
+    if s.state != .Failed { return .None }
+    match s.failure {
+        .Output => .Some("Sound output failed. Press play to retry")
+        .Decode => .Some("This song could not be decoded. Press play to retry")
+        _ => .None
+    }
+}
+
+pub fn Player.open(null_output: bool) -> Option<Player> needs { Native } {
+    let flag: i32 = if null_output { 1 } else { 0 }
+    if Native.create(flag) is .Some(handle) {
+        .Some(Player { handle })
+    } else {
+        .None
+    }
+}
+
+pub fn Player.close(move p: Player) needs { Native } {
+    let Player { handle } = p
+    Native.destroy(handle)
+}
+
+pub fn Player.load(p: Player, url: str, ua: str) -> bool needs { Native } {
+    provide { std.mem.Arena } {
+        let cu = (try std.ffi.CStr.from_str(url)).ok() ?? return false
+        let ca = (try std.ffi.CStr.from_str(ua)).ok() ?? return false
+        Native.load(p.handle, cu, ca) == 0
+    }
+}
+
+pub fn Player.set_paused(p: Player, paused: bool) needs { Native } {
+    Native.set_paused(p.handle, if paused { 1 } else { 0 })
+}
+
+pub fn Player.stop(p: Player) needs { Native } {
+    Native.stop(p.handle)
+}
+
+pub fn Player.prepare(p: Player, track: u64, url: str, ua: str) needs { Native } {
+    provide { std.mem.Arena } {
+        let cu = (try std.ffi.CStr.from_str(url)).ok() ?? return
+        let ca = (try std.ffi.CStr.from_str(ua)).ok() ?? return
+        Native.prepare(p.handle, track, cu, ca)
+    }
+}
+
+pub fn Player.seek_ms(p: Player, track: u64, target_ms: u64) needs { Native } {
+    Native.seek_ms(p.handle, track, target_ms.to_i64())
+}
+
+pub fn Player.set_volume(p: Player, volume_pct: u8, muted: bool) needs { Native } {
+    Native.set_volume(p.handle, volume_pct.to_i32(), if muted { 1 } else { 0 })
+}
+
+pub fn Player.snapshot(p: Player) -> Snapshot needs { Native } {
+    let out: [i64; 6] = [0; 6]
+    Native.snapshot(p.handle, mut out)
+    let state = state_from_code(out[0].to_i32())
+    Snapshot {
+        state
+        failure: if state == .Failed { failure_from_code(out[1].to_i32()) } else { .None }
+        pos_ms: std.num.max(out[2], 0).to_u64()
+        dur_ms: std.num.max(out[3], 0).to_u64()
+        frames_decoded: out[4].to_u64()
+        track: out[5].to_u64()
+    }
+}
+
+pub fn Player.wait_done(p: Player) -> EngineState needs { Native } {
+    state_from_code(Native.wait_done(p.handle))
+}
+
+pub fn Player.handle(p: Player) -> Handle {
+    p.handle
+}
+
+pub fn Player.unwatch(p: Player) needs { Native } {
+    Native.unwatch(p.handle)
+}
+
+pub fn Handle.state_seq(h: Handle) -> u64 needs { Native } {
+    Native.state_seq(h)
+}
+
+pub fn Handle.wait_change(h: Handle, seen_seq: u64) -> u64 needs { Native } {
+    Native.wait_change(h, seen_seq)
+}
+
+pub fn rss_kb() -> u64 needs { Native } {
+    Native.rss_kb()
+}
+
+pub fn Player.last_error(p: Player) -> str needs { Native } {
+    let buf: [u8; 256] = [0; 256]
+    let n = Native.last_error(p.handle, mut buf, 256)
+    if n <= 0 {
+        return ""
+    }
+    std.text.from_utf8_lossy(buf[0..n.to_u64()])
+}

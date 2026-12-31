@@ -1,0 +1,151 @@
+namespace gui
+
+@derive(Eq, Hash)
+pub struct CoverWant {
+    pub url: str
+    pub side: u32
+}
+
+pub struct CoverDone {
+    pub want: CoverWant
+    pub pixels: Vec<u8> = []
+    pub tint: u32 = DEFAULT_TINT
+}
+
+pub linear struct Covers {
+    priv images: Map<CoverWant, ui.ImageId>
+    priv tints: Map<CoverWant, u32>
+    priv failed: Map<CoverWant, bool>
+    priv inflight: Map<CoverWant, bool>
+    priv pending: std.sync.Mutex<Vec<CoverWant>>
+    pub qr_id: ui.ImageId = ui.ImageId.none()
+    pub qr_key: str = ""
+    pub scale: f32 = 1.0
+}
+
+pub fn Covers.new(scale: f32) -> Covers {
+    Covers {
+        images: Map.new()
+        tints: Map.new()
+        failed: Map.new()
+        inflight: Map.new()
+        pending: std.sync.Mutex.new([])
+        scale
+    }
+}
+
+pub fn Covers.close(move c: Covers) {
+    let Covers { pending, .. } = move c
+    let _ = std.sync.Mutex.into_inner(move pending)
+}
+
+pub fn Covers.get(c: Covers, url: str, side: u32) -> ui.ImageId {
+    if url.is_empty() { return ui.ImageId.none() }
+    let key = CoverWant { url: api.normalize_url(url), side }
+    if c.images.get_view(key) is .Some(id) { return id.to_owned() }
+    if !c.failed.contains(key) && !c.inflight.contains(key) {
+        c.pending.with { mut list =>
+            if !list.contains(key) { list.push(key.clone()) }
+        }
+    }
+    ui.ImageId.none()
+}
+
+pub fn Covers.tint(c: Covers, url: str, side: u32) -> u32 {
+    if url.is_empty() { return DEFAULT_TINT }
+    let key = CoverWant { url: api.normalize_url(url), side }
+    c.tints.lookup(key) ?? DEFAULT_TINT
+}
+
+pub fn Covers.drain_wants(mut c: Covers) -> Vec<CoverWant> {
+    let out = c.pending.with { mut list => std.mem.replace(mut list, []) }
+    for w in out {
+        c.inflight.insert(w.clone(), true)
+    }
+    out
+}
+
+pub fn Covers.apply_done(mut c: Covers, mut win: ui.Window, move d: CoverDone) -> bool needs { ui.WindowHost } {
+    let _ = c.inflight.remove(d.want)
+    if d.pixels.is_empty() {
+        c.failed.insert(d.want, true)
+        return false
+    }
+    let id = win.upload_image(d.pixels, d.want.side.to_u64(), d.want.side.to_u64())
+    c.images.insert(d.want.clone(), id)
+    c.tints.insert(d.want, d.tint)
+    true
+}
+
+priv fn square_crop(move img: image.Image) -> image.Image {
+    if img.w == img.h { return img }
+    let side = std.num.min(img.w, img.h)
+    let n = side.to_u64()
+    let x0 = ((img.w - side) / 2).to_u64()
+    let y0 = ((img.h - side) / 2).to_u64()
+    let cut: Vec<u8> = Vec.with_capacity(n * n * 4)
+    for y in 0..n {
+        let at = ((y0 + y) * img.w.to_u64() + x0) * 4
+        cut.push_bytes(img.pixels[at..at + n * 4])
+    }
+    image.Image { w: side, h: side, pixels: cut }
+}
+
+priv fn avg_tint(pixels: [u8]) -> u32 {
+    let count = pixels.len() / 4
+    if count == 0 { return DEFAULT_TINT }
+    let step = std.num.max(count / 256, 1)
+    let r: u64 = 0
+    let g: u64 = 0
+    let b: u64 = 0
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < count {
+        r += pixels[i * 4].to_u64()
+        g += pixels[i * 4 + 1].to_u64()
+        b += pixels[i * 4 + 2].to_u64()
+        n += 1
+        i += step
+    }
+    if n == 0 { return DEFAULT_TINT }
+    let rr = (r / n / 2).to_u32()
+    let gg = (g / n / 2).to_u32()
+    let bb = (b / n / 2).to_u32()
+    (rr << 16) | (gg << 8) | bb
+}
+
+pub fn decode_square(bytes: [u8], side: u32) -> Option<(Vec<u8>, u32)> {
+    let img = (try image.decode(bytes, image.Caps.default())).ok() ?? return .None
+    let sq = square_crop(move img)
+    let fitted = if sq.w == side && sq.h == side {
+        sq
+    } else {
+        (try image.resample(sq, side, side, .Lanczos)).ok() ?? return .None
+    }
+    let tint = avg_tint(fitted.pixels)
+    .Some((fitted.pixels, tint))
+}
+
+pub fn decode_qr_rgba(qr_url: str) -> Option<(Vec<u8>, u32, u32)> needs { api.Crypto } {
+    api.render_qr_rgba(qr_url, 6, 2)
+}
+
+pub fn cover_worker(wants: std.sync.Channel<CoverWant>, done: std.sync.Channel<CoverDone>, wake: Wake) needs { http.Client, std.os.Libc } {
+    while true {
+        match try wants.recv() {
+            .Ok(w) => {
+                let pixels: Vec<u8> = []
+                let tint = DEFAULT_TINT
+                if (try api.fetch_image(w.url)).ok() is .Some(bytes) {
+                    if decode_square(bytes.view_of(), w.side) is .Some((px, t)) {
+                        pixels = px
+                        tint = t
+                    }
+                }
+                let _ = done.try_send(CoverDone { want: w, pixels, tint })
+                wake.ring()
+            }
+            .Err(_) => break
+        }
+    }
+}

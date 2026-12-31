@@ -1,0 +1,10 @@
+namespace lanes
+
+test "status_of maps all engine states" {
+    assert(status_of(.Stopped) == .Stopped)
+    assert(status_of(.Loading) == .Loading)
+    assert(status_of(.Playing) == .Playing)
+    assert(status_of(.Paused) == .Paused)
+    assert(status_of(.Ended) == .Ended)
+    assert(status_of(.Failed) == .Failed)
+}

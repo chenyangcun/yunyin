@@ -1,0 +1,106 @@
+namespace core
+
+@derive(std.Json)
+pub struct SavedState {
+    pub volume: u8 = 80
+    pub muted: bool = false
+    pub shuffle: bool = false
+    pub repeat: RepeatMode = .Off
+    pub side_compact: bool = false
+    pub drawer: Drawer = .Lyrics
+    pub last_track_id: str = ""
+    pub last_pos_ms: u64 = 0
+}
+
+@derive(std.Json)
+pub struct SavedLibrary {
+    pub tracks: Vec<Track>
+    pub liked: Vec<u32>
+    pub playlists: Vec<Playlist>
+}
+
+pub fn State.snapshot_saved(s: State) -> SavedState {
+    let last_id = if s.current_track() is .Some(t) { t.id.clone() } else { "" }
+    SavedState {
+        volume: s.play.volume
+        muted: s.play.muted
+        shuffle: s.queue.shuffle
+        repeat: s.queue.repeat
+        side_compact: s.side_compact
+        drawer: s.drawer
+        last_track_id: last_id
+        last_pos_ms: s.play.pos_ms
+    }
+}
+
+pub fn State.snapshot_library(s: State) -> SavedLibrary {
+    SavedLibrary {
+        tracks: s.lib.tracks.clone()
+        liked: s.lib.liked.clone()
+        playlists: s.lib.playlists.clone()
+    }
+}
+
+priv fn read_json<T: std.Json>(path: str) -> Option<T> needs { std.sys.Fs } {
+    let txt = (try std.sys.Fs.read_text(path)).ok() ?? return .None
+    (try std.json.decode<T>(txt)).ok()
+}
+
+pub fn State.load_dir(dir: str) -> State needs { std.sys.Fs } {
+    let s = State {}
+    if dir.is_empty() { return s }
+    if read_json<SavedLibrary>("$dir/library.json") is .Some(lib_data) {
+        let lib = Library {}
+        let map: Vec<u32> = []
+        for t in lib_data.tracks {
+            map.push(lib.intern(t))
+        }
+        for old_idx in lib_data.liked {
+            if map.get_cloned(old_idx.to_u64()) is .Some(new_idx) && !lib.is_liked(new_idx) {
+                lib.liked.push(new_idx)
+            }
+        }
+        for pl in lib_data.playlists {
+            let tracks: Vec<u32> = []
+            for old_idx in pl.tracks {
+                if map.get_cloned(old_idx.to_u64()) is .Some(new_idx) {
+                    tracks.push(new_idx)
+                }
+            }
+            lib.playlists.push(Playlist { name: pl.name.clone(), tracks })
+        }
+        s.lib = lib
+    }
+    if read_json<SavedState>("$dir/state.json") is .Some(saved) {
+        s.play.volume = std.num.min(saved.volume, 100)
+        s.play.muted = saved.muted
+        s.queue.shuffle = saved.shuffle
+        s.queue.repeat = saved.repeat
+        s.side_compact = saved.side_compact
+        s.drawer = saved.drawer
+        if !saved.last_track_id.is_empty() {
+            if s.lib.by_id.lookup(saved.last_track_id) is .Some(idx) {
+                s.queue.start([idx], 0)
+                s.play.track = .Some(idx)
+                if s.lib.track(idx) is .Some(t) {
+                    s.play.dur_ms = t.duration_ms
+                }
+                s.play.pos_ms = if s.play.dur_ms > 0 && saved.last_pos_ms >= s.play.dur_ms { 0 } else { saved.last_pos_ms }
+            }
+        }
+    }
+    s
+}
+
+pub fn State.save_dir(mut s: State, dir: str) needs { std.sys.Fs } {
+    if dir.is_empty() { return }
+    if (try std.sys.Fs.make_dir_all(dir)).is_err() { return }
+    if (try std.sys.write_text("$dir/library.json", std.json.encode(s.snapshot_library()))).is_err() { return }
+    if (try std.sys.write_text("$dir/state.json", std.json.encode(s.snapshot_saved()))).is_err() { return }
+    s.lib.unsaved = false
+}
+
+pub fn State.keep_likes(mut s: State, dir: str) needs { std.sys.Fs } {
+    if !s.lib.unsaved || dir.is_empty() { return }
+    s.save_dir(dir)
+}

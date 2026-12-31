@@ -1,0 +1,62 @@
+namespace lanes
+
+pub service Front {
+    fn wake()
+    fn seen() -> bool
+}
+
+pub fn tell(inbox: std.sync.Channel<core.Msg>, move msg: core.Msg) needs { Front } {
+    let _ = inbox.try_send(move msg)
+    Front.wake()
+}
+
+pub enum SoundCall {
+    Cmd(core.AudioCmd),
+    Wake,
+}
+
+pub struct Lanes {
+    pub inbox: std.sync.Channel<core.Msg>
+    pub library: std.sync.Channel<core.Work>
+    pub fast: std.sync.Channel<core.Work>
+    pub words: std.sync.Channel<core.Work>
+    pub orders: std.sync.Channel<SoundCall>
+}
+
+pub fn Lanes.open() -> Lanes {
+    Lanes {
+        inbox: std.sync.Channel.unbounded()
+        library: std.sync.Channel.unbounded()
+        fast: std.sync.Channel.unbounded()
+        words: std.sync.Channel.unbounded()
+        orders: std.sync.Channel.unbounded()
+    }
+}
+
+pub fn Lanes.close(l: Lanes) {
+    std.sync.Channel.close(l.library)
+    std.sync.Channel.close(l.fast)
+    std.sync.Channel.close(l.words)
+    std.sync.Channel.close(l.orders)
+}
+
+pub fn Lanes.release(move l: Lanes) {
+    let Lanes { inbox, library, fast, words, orders } = move l
+    std.sync.Channel.release(move inbox)
+    std.sync.Channel.release(move library)
+    std.sync.Channel.release(move fast)
+    std.sync.Channel.release(move words)
+    std.sync.Channel.release(move orders)
+}
+
+pub fn Lanes.send_work(l: Lanes, move w: core.Work) {
+    match w {
+        .LoadLyrics { .. } => { let _ = l.words.try_send(move w) }
+        .Search { .. } | .LoadArtist { .. } | .LoadPlaylist { .. } | .LoadLiked { .. } => { let _ = l.fast.try_send(move w) }
+        _ => { let _ = l.library.try_send(move w) }
+    }
+}
+
+pub fn Lanes.send_audio(l: Lanes, move cmd: core.AudioCmd) {
+    let _ = l.orders.try_send(.Cmd(move cmd))
+}

@@ -1,0 +1,64 @@
+namespace gui
+
+priv fn exe_dir() -> str needs { std.sys.Process } {
+    let exe = (try std.sys.Process.self_path()).ok() ?? "mymusic"
+    std.path.parent(exe) ?? "."
+}
+
+priv fn font_dir() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if std.sys.Env.var("MYMUSIC_FONTS") is .Some(dir) { return dir }
+    let home = exe_dir()
+    for dir in ["assets/fonts", "$home/../assets/fonts", "$home/../Resources/fonts"] {
+        if std.sys.Fs.exists(dir) ?? false { return dir.clone() }
+    }
+    "assets/fonts"
+}
+
+priv fn config_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(xdg) && !xdg.is_empty() { return "$xdg/mymusic" }
+    "${std.sys.Env.var("HOME") ?? "/tmp"}/.config/mymusic"
+}
+
+priv const DNS_TTL_NS: u64 = 300_000_000_000
+priv const MAX_DECOMPRESS_BYTES: u64 = 8 * 1024 * 1024
+
+pub fn main() -> u8 {
+    let dns_key = std.crypto.SipKey.from_bytes([0x6d, 0x79, 0x6d, 0x75, 0x73, 0x69, 0x63, 0x31, 0x32, 0x30, 0x32, 0x36, 0x66, 0x61, 0x73, 0x74])
+    let http_cfg = http.ClientReactorConfig.default().with_allow_http(true).with_allow_private_ips(true)
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, ui.WindowHost, std.sys.ProcSys, std.os.Libc, std.os.ExitCleanup, audio.Native, Glass, api.Crypto, tls.awslc.Sys, tls.awslc.Live } {
+        provide { http.HostLookup.CachedWithKey(dns_key, DNS_TTL_NS) } {
+            provide { http.Client = http.Client.Reactor(http_cfg) } {
+                provide { http.Client.Decompress(MAX_DECOMPRESS_BYTES) } {
+                    let dir = config_dir()
+                    let session = api.Session.new("$dir/cookies.json")
+                    defer session.release()
+                    session.load()
+                    let args = std.os.args()
+                    if !args.is_empty() && args[0] == "--smoke" {
+                        return run_smoke(session)
+                    }
+                    let c = core.State.load_dir(dir)
+                    let ai_cfg = api.load_ai_config(dir)
+                    c.ai_api_base = ai_cfg.api_base
+                    c.ai_api_key = ai_cfg.api_key
+                    c.ai_model = ai_cfg.model
+                    let hist = api.load_ai_history(dir)
+                    for h in hist {
+                        c.ai_history.push(core.AiTurn {
+                            role: h.role.clone()
+                            content: h.content.clone()
+                            raw_reply: h.raw_reply.clone()
+                            title: h.title.clone()
+                            description: h.description.clone()
+                            track_count: h.track_count
+                            tracks: h.tracks.clone()
+                            trace: h.trace.clone()
+                        })
+                    }
+                    let s = State { core: c }
+                    run_app(move s, session, font_dir(), dir)
+                }
+            }
+        }
+    }
+}

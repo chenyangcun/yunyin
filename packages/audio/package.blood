@@ -1,0 +1,24 @@
+Package {
+    name: "audio"
+    version: "0.1.0"
+    ffi: Ffi {
+        symbols: ["bym_*"]
+        common: Link {
+            c_sources: ["c/engine.c", "c/chunk_io.c"]
+            include_dirs: ["c"]
+            c_flags: ["-std=c17", "-O2", "-Wall", "-Wextra"]
+        }
+        linux: Link {
+            c_sources: ["c/sink_linux.c"]
+            libs: ["avformat", "avcodec", "avutil", "swresample", "pulse-simple", "pulse"]
+            ld_flags: ["-pthread", "-L/usr/local/lib"]
+        }
+        macos: Link {
+            c_sources: ["c/sink_macos.c"]
+            c_flags: ["-I/opt/homebrew/include"]
+            libs: ["avformat", "avcodec", "avutil", "swresample"]
+            frameworks: ["AudioToolbox", "CoreAudio"]
+            ld_flags: ["-pthread", "-L/opt/homebrew/lib", "-Wl,-rpath,/opt/homebrew/lib"]
+        }
+    }
+}

@@ -1,0 +1,1025 @@
+namespace gui
+
+priv fn line(mut v: ui.View<Msg>, key: str, text: str, w: ui.Sizing, st: ui.Style) {
+    let h = std.f32.ceil(st.font.size_pt * 1.48)
+    v.text_box(key, text, w, px(h), v.style(st))
+}
+
+priv fn wide(mut v: ui.View<Msg>, text: str, st: ui.Style) -> f32 {
+    std.f32.ceil(v.measure_text(text, st.font)) + 4.0
+}
+
+priv fn word(mut v: ui.View<Msg>, key: str, text: str, st: ui.Style) {
+    let w = wide(mut v, text, st)
+    line(mut v, key, text, px(w), st)
+}
+
+priv fn draw_cover(mut v: ui.View<Msg>, look: Covers, key: str, url: str, label: str, size: f32, radius: f32) {
+    let side = std.f32.round(size * std.f32.max(look.scale, 1.0)).to_u32()
+    let id = look.get(url, side)
+    let st = ui.Style { radius, bg: .Some(ink(RAISED)) }
+    v.stack(key, ui.Box { w: px(size), h: px(size), style: v.style(st) }) { v =>
+        if !id.is_none() {
+            v.image("img", ui.Size { w: size, h: size }, id)
+        } else {
+            let ch = if label.is_empty() { "♪" } else { "♫" }
+            v.col("ph", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v =>
+                word(mut v, "g", ch, type_of(std.f32.max(size * 0.36, 12.0), MEDIUM, FAINT))
+            }
+        }
+    }
+}
+
+priv fn text_btn(mut v: ui.View<Msg>, key: str, label: str, primary: bool, move msg: Msg) {
+    let bg = if primary { ink(BLOOD) } else { white(0.08) }
+    let hv = if primary { ink(BRIGHT) } else { white(0.16) }
+    let st = ui.Style { corners: .Capsule, bg: .Some(bg), hover_bg: .Some(hv), pressed_bg: .Some(white(0.22)) }
+    v.row(key, ui.Box { w: .Hug, h: px(34.0), align: .Center, pad: ui.Insets.xy(16.0, 0.0), style: v.style(st) }) { v =>
+        v.on_click(msg)
+        word(mut v, "t", label, type_of(13.5, MEDIUM, TEXT))
+    }
+}
+
+priv fn chip_btn(mut v: ui.View<Msg>, key: str, label: str, active: bool, move msg: Msg) {
+    let bg = if active { ink_a(BLOOD, 0.24) } else { white(0.05) }
+    let fg = if active { BRIGHT } else { DIM }
+    let st = ui.Style { radius: 7.0, bg: .Some(bg), hover_bg: .Some(white(0.12)) }
+    v.row(key, ui.Box { w: .Hug, h: px(30.0), align: .Center, pad: ui.Insets.xy(11.0, 0.0), style: v.style(st) }) { v =>
+        v.on_click(msg)
+        word(mut v, "t", label, type_of(13.0, if active { HALF } else { REGULAR }, fg))
+    }
+}
+
+priv fn draw_nav_item(mut v: ui.View<Msg>, key: str, label: str, badge: str, active: bool, compact: bool, move msg: Msg) {
+    let bg = if active { white(0.10) } else { ui.Color.clear() }
+    let fg = if active { TEXT } else { DIM }
+    let mark = if active { BLOOD } else { FAINT }
+    let st = ui.Style { radius: 8.0, bg: .Some(bg), hover_bg: .Some(white(0.08)) }
+    v.row(key, ui.Box { h: px(40.0), gap: 10.0, align: .Center, pad: pad(12.0, 0.0, 12.0, 0.0), style: v.style(st) }) { v =>
+        v.on_click(msg)
+        word(mut v, "m", badge, type_of(15.0, MEDIUM, mark))
+        if !compact {
+            line(mut v, "t", label, .Fill, type_of(14.5, if active { HALF } else { REGULAR }, fg))
+        }
+    }
+}
+
+priv fn draw_account_card(mut v: ui.View<Msg>, look: Covers, s: State, compact: bool) {
+    let st = ui.Style { radius: 10.0, bg: .Some(white(0.05)), hover_bg: .Some(white(0.10)) }
+    v.row("acct", ui.Box { h: px(56.0), gap: 10.0, align: .Center, pad: pad(10.0, 0.0, 10.0, 0.0), style: v.style(st) }) { v =>
+        v.on_click(.Core(.OpenLogin))
+        if s.core.user.logged_in {
+            draw_cover(mut v, look, "av", s.core.user.avatar_url, s.core.user.nickname, 34.0, 17.0)
+            if !compact {
+                v.col("info", ui.Box { gap: 1.0 }) { v =>
+                    line(mut v, "n", s.core.user.nickname, .Fill, type_of(13.5, MEDIUM, TEXT))
+                    let sub = if s.core.user.vip_type > 0 { "已登录 · VIP" } else { "已登录网易云" }
+                    line(mut v, "v", sub, .Fill, type_of(11.5, REGULAR, if s.core.user.vip_type > 0 { BRIGHT } else { FAINT }))
+                }
+            }
+        } else {
+            v.col("av_ph", ui.Box { w: px(34.0), h: px(34.0), align: .Center, justify: .Center, style: v.style(ui.Style { corners: .Circle, bg: .Some(ink_a(BLOOD, 0.35)) }) }) { v =>
+                word(mut v, "u", "登", type_of(13.0, MEDIUM, TEXT))
+            }
+            if !compact {
+                v.col("info", ui.Box { gap: 1.0 }) { v =>
+                    line(mut v, "n", "扫码登录", .Fill, type_of(13.5, MEDIUM, TEXT))
+                    line(mut v, "v", "网易云音乐账号", .Fill, type_of(11.5, REGULAR, FAINT))
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_sidebar(mut v: ui.View<Msg>, look: Covers, s: State) {
+    let compact = s.core.side_compact
+    let w = if compact { SIDE_MINI } else { SIDE_FULL }
+    let page = s.core.page
+    v.col("side", ui.Box { w: px(w), h: .Fill, gap: 4.0, pad: pad(10.0, 28.0, 10.0, 12.0), style: v.style(ui.Style { bg: .Some(ink(SIDE)) }) }) { v =>
+        v.row("brand", ui.Box { h: px(46.0), gap: 10.0, align: .Center, pad: pad(8.0, 0.0, 6.0, 6.0) }) { v =>
+            v.on_click(.Core(.ToggleSide))
+            v.col("dot", ui.Box { w: px(30.0), h: px(30.0), align: .Center, justify: .Center, style: v.style(ui.Style { corners: .Circle, bg: .Some(ink(BLOOD)) }) }) { v =>
+                word(mut v, "note", "♪", type_of(16.0, BOLD, 0xffffff))
+            }
+            if !compact {
+                line(mut v, "title", "云音 · yunyin", .Fill, type_of(18.0, BOLD, TEXT))
+            }
+        }
+        v.spacer("s1", px(1.0), px(8.0))
+        draw_nav_item(mut v, "daily", "每日推荐", "★", page == .Daily, compact, .Core(.GoPage(.Daily)))
+        draw_nav_item(mut v, "fm", "私人 FM", "◎", page == .Fm, compact, .Core(.GoPage(.Fm)))
+        draw_nav_item(mut v, "search", "AI 对话 / 搜索", "✦", page == .Search, compact, .Core(.GoPage(.Search)))
+        draw_nav_item(mut v, "liked", "我喜欢的音乐", "♥", page == .Liked, compact, .Core(.GoPage(.Liked)))
+        if !compact {
+            v.spacer("s2", px(1.0), px(12.0))
+            v.row("pl_h", ui.Box { h: px(28.0), align: .Center, pad: pad(12.0, 0.0, 6.0, 0.0) }) { v =>
+                line(mut v, "ph", "我的歌单 (${s.core.remote_playlists.len()})", .Fill, type_of(12.0, REGULAR, FAINT))
+                chip_btn(mut v, "pl_ref", "↻", false, .Core(.RefreshPlaylists))
+            }
+            let max_pl = std.num.min(s.core.remote_playlists.len(), 8)
+            for i in 0..max_pl {
+                let pl = s.core.remote_playlists[i]
+                if pl.special_type == 5 { continue }
+                let active = page == .Playlist { idx: i.to_u32() }
+                let bg = if active { white(0.10) } else { ui.Color.clear() }
+                let st = ui.Style { radius: 8.0, bg: .Some(bg), hover_bg: .Some(white(0.08)) }
+                v.row("pl$i", ui.Box { h: px(42.0), gap: 8.0, align: .Center, pad: pad(8.0, 0.0, 8.0, 0.0), style: v.style(st) }) { v =>
+                    v.on_click(.Core(.GoPage(.Playlist { idx: i.to_u32() })))
+                    draw_cover(mut v, look, "pc", pl.cover_url, pl.name, 28.0, 5.0)
+                    v.col("pm", ui.Box { gap: 1.0 }) { v =>
+                        line(mut v, "pn", pl.name, .Fill, type_of(12.5, if active { HALF } else { REGULAR }, if active { TEXT } else { DIM }))
+                        let tag = if pl.is_mine { "自建" } else { "收藏" }
+                        line(mut v, "pt", "$tag · ${pl.track_count} 首", .Fill, type_of(10.5, REGULAR, FAINT))
+                    }
+                }
+            }
+            if !s.core.lib.playlists.is_empty() {
+                v.spacer("s_ai", px(1.0), px(8.0))
+                v.row("ai_h", ui.Box { h: px(24.0), align: .Center, pad: pad(12.0, 0.0, 12.0, 0.0) }) { v =>
+                    line(mut v, "ah", "自定义歌单 (${s.core.lib.playlists.len()})", .Fill, type_of(11.5, REGULAR, FAINT))
+                }
+                let max_lp = std.num.min(s.core.lib.playlists.len(), 12)
+                for i in 0..max_lp {
+                    let lp = s.core.lib.playlists[i]
+                    let active = page == .LocalPlaylist { idx: i.to_u32() }
+                    let bg = if active { white(0.10) } else { ui.Color.clear() }
+                    let st = ui.Style { radius: 8.0, bg: .Some(bg), hover_bg: .Some(white(0.08)) }
+                    v.row("lp$i", ui.Box { h: px(36.0), gap: 8.0, align: .Center, pad: pad(10.0, 0.0, 8.0, 0.0), style: v.style(st) }) { v =>
+                        v.on_click(.Core(.GoPage(.LocalPlaylist { idx: i.to_u32() })))
+                        word(mut v, "lm", "✦", type_of(12.0, MEDIUM, if active { BRIGHT } else { DIM }))
+                        line(mut v, "ln", lp.name, .Fill, type_of(12.5, if active { HALF } else { REGULAR }, if active { TEXT } else { DIM }))
+                    }
+                }
+            }
+            v.spacer("s3", px(1.0), px(10.0))
+            v.row("lib_h", ui.Box { h: px(24.0), align: .Center, pad: pad(12.0, 0.0, 12.0, 0.0) }) { v =>
+                line(mut v, "lh", "当前队列 ${s.core.queue.len()} 首", .Fill, type_of(11.5, REGULAR, FAINT))
+            }
+            draw_nav_item(mut v, "lyr_nav", "歌词面板", "词", s.core.drawer == .Lyrics, compact, .Core(.ToggleDrawer(.Lyrics)))
+            draw_nav_item(mut v, "que_nav", "播放队列", "≡", s.core.drawer == .Queue, compact, .Core(.ToggleDrawer(.Queue)))
+        }
+        v.space()
+        draw_nav_item(mut v, "set_nav", "设置", "⚙", page == .Settings, compact, .Core(.GoPage(.Settings)))
+        draw_account_card(mut v, look, s, compact)
+    }
+}
+
+priv fn draw_topbar(mut v: ui.View<Msg>, s: State) {
+    let field_st = ui.Style {
+        color: .Some(ink(TEXT))
+        font: ui.Font.sized(14.0, REGULAR)
+        bg: .Some(ui.Color.clear())
+    }
+    let pill_st = ui.Style {
+        corners: .Capsule
+        bg: .Some(ink_a(0x000000, 0.44))
+        border_w: 1.0
+        border: .Some(if s.core.ai_mode { ink_a(BRIGHT, 0.55) } else { white(0.10) })
+    }
+    let placeholder = "搜索歌曲、歌手或专辑..."
+    let box_w = std.f32.max(std.f32.min(s.main_w() - 128.0, 460.0), 180.0)
+    v.row("top", ui.Box { h: px(TOP_H), gap: 10.0, align: .Center, pad: pad(22.0, 14.0, 22.0, 8.0), style: v.style(ui.Style { bg: .Some(ink_a(BACK, 0.92)) }) }) { v =>
+        v.row("search_box", ui.Box { w: px(box_w), h: px(38.0), gap: 8.0, align: .Center, pad: pad(10.0, 0.0, 8.0, 0.0), style: v.style(pill_st) }) { v =>
+            chip_btn(mut v, "ai_tog", "✦ AI", s.core.ai_mode, .Core(.ToggleAiMode))
+            v.field("q", placeholder, s.core.query, ui.FieldSpec { h: px(32.0), style: v.style(field_st) }) { move q => .Core(.SetQuery(q)) }
+            v.on_key(.Enter, ui.Mods {}, .Core(.SubmitSearch))
+            v.on_key(.Escape, ui.Mods {}, .Escape)
+            if !s.core.query.is_empty() {
+                chip_btn(mut v, "go", "搜索", true, .Core(.SubmitSearch))
+            }
+        }
+        v.space()
+        text_btn(mut v, "cmd", chord("K"), false, .Core(.OpenPalette))
+    }
+}
+
+priv fn draw_track_row(mut v: ui.View<Msg>, look: Covers, s: State, items: Vec<u32>, row_idx: u64, tid: u32) {
+    let .Some(t) = s.core.lib.track(tid) else { return }
+    let playing_here = s.core.play.track == .Some(tid)
+    let liked = s.core.lib.is_liked(tid)
+    let unplay = !t.playable
+    let bg = if playing_here { ink_a(BLOOD, 0.14) } else { ui.Color.clear() }
+    let st = ui.Style { radius: 8.0, bg: .Some(bg), hover_bg: .Some(white(0.07)) }
+    v.row("r$row_idx", ui.Box { h: px(58.0), gap: 12.0, align: .Center, pad: pad(12.0, 0.0, 12.0, 0.0), style: v.style(st) }) { v =>
+        if !unplay {
+            v.on_click(.Core(.PlayList { items: items.clone(), at: row_idx }))
+        }
+        let num_str = if playing_here { "▶" } else { "${row_idx + 1}" }
+        v.col("idx", ui.Box { w: px(28.0), align: .Center, justify: .Center }) { v =>
+            word(mut v, "n", num_str, type_of(13.0, MEDIUM, if playing_here { BRIGHT } else { FAINT }))
+        }
+        draw_cover(mut v, look, "c", t.cover_url, t.title, 42.0, 6.0)
+        v.col("meta", ui.Box { gap: 2.0, style: v.style(ui.Style { clip_children: true }) }) { v =>
+            let title_rgb = if playing_here { BRIGHT } else if unplay { FAINT } else { TEXT }
+            let shown_title = if unplay { "${t.title}（暂无版权）" } else { t.title.clone() }
+            line(mut v, "t", shown_title, .Fill, type_of(14.5, if playing_here { HALF } else { MEDIUM }, title_rgb))
+            v.row("sub", ui.Box { gap: 8.0, align: .Center }) { v =>
+                if !t.artist.is_empty() {
+                    let ast = ui.Style { radius: 4.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(white(0.09)) }
+                    v.row("art", ui.Box { w: .Hug, h: px(20.0), align: .Center, pad: pad(2.0, 0.0, 2.0, 0.0), style: v.style(ast) }) { v =>
+                        v.on_click(.Core(.OpenArtist(t.artist.clone())))
+                        word(mut v, "an", t.artist, type_of(12.5, REGULAR, DIM))
+                    }
+                }
+                if !t.album.is_empty() {
+                    line(mut v, "al", "· ${t.album}", .Fill, type_of(12.0, REGULAR, FAINT))
+                }
+            }
+        }
+        v.space()
+        if t.duration_ms > 0 {
+            word(mut v, "dur", core.format_clock(t.duration_ms), digits(12.5, FAINT, .Right))
+        }
+        chip_btn(mut v, "add", "+", false, .Core(.AppendQueue(tid)))
+        chip_btn(mut v, "lk", if liked { "♥" } else { "♡" }, liked, .Core(.ToggleLike(tid)))
+    }
+}
+
+priv fn draw_hero(mut v: ui.View<Msg>, look: Covers, s: State, items: Vec<u32>) {
+    let cover_url = match s.core.page {
+        .Playlist { idx } => {
+            if s.core.remote_playlists.get_view(idx.to_u64()) is .Some(pl) && !pl.cover_url.is_empty() {
+                pl.cover_url.clone()
+            } else if !items.is_empty() && s.core.lib.track(items[0]) is .Some(t) {
+                t.cover_url.clone()
+            } else {
+                ""
+            }
+        }
+        _ => if !items.is_empty() && s.core.lib.track(items[0]) is .Some(t) { t.cover_url.clone() } else { "" }
+    }
+    let tint = look.tint(cover_url, 128)
+    let hero_st = ui.Style {
+        radius: 14.0
+        gradient: .Some(ui.Gradient { from: ink_a(tint, 0.65), to: ink_a(CARD, 0.92) })
+        border_w: 1.0
+        border: .Some(white(0.06))
+    }
+    let shown_count = if s.has_more_tracks() { "${items.len()} / ${s.page_total_count()} 首" } else { "${items.len()} 首" }
+    v.row("hero", ui.Box { h: px(124.0), gap: 18.0, align: .Center, pad: pad(20.0, 16.0, 20.0, 16.0), style: v.style(hero_st) }) { v =>
+        draw_cover(mut v, look, "hc", cover_url, s.page_title(), 92.0, 10.0)
+        v.col("ht", ui.Box { gap: 6.0 }) { v =>
+            line(mut v, "title", s.page_title(), .Fill, type_of(26.0, BOLD, TEXT))
+            line(mut v, "sub", "${s.page_subtitle()}  ·  $shown_count", .Fill, type_of(13.0, REGULAR, DIM))
+            v.row("acts", ui.Box { gap: 10.0, pad: pad(0.0, 4.0, 0.0, 0.0) }) { v =>
+                if !items.is_empty() {
+                    text_btn(mut v, "play_all", "▶ 播放全部", true, .Core(.PlayList { items: items.clone(), at: 0 }))
+                }
+                match s.core.page {
+                    .Daily => text_btn(mut v, "ref_d", "刷新推荐", false, .Core(.RefreshDaily))
+                    .Fm => text_btn(mut v, "ref_f", "换一批 FM", false, .Core(.RefreshFm))
+                    .Liked => {
+                        text_btn(mut v, "ref_l", "刷新喜欢", false, .Core(.RefreshLiked))
+                        chip_btn(mut v, "flt_l", if s.core.filter_unplayable { "✓ 过滤灰歌" } else { "含灰歌" }, s.core.filter_unplayable, .Core(.ToggleFilterUnplayable))
+                        if s.has_more_tracks() {
+                            text_btn(mut v, "more_l", "加载更多", false, .Core(.LoadMoreLiked))
+                        }
+                    }
+                    .Playlist { .. } => {
+                        text_btn(mut v, "ref_p", "刷新歌单", false, .Core(.RefreshActivePlaylist))
+                        chip_btn(mut v, "flt_p", if s.core.filter_unplayable { "✓ 过滤灰歌" } else { "含灰歌" }, s.core.filter_unplayable, .Core(.ToggleFilterUnplayable))
+                        if s.has_more_tracks() {
+                            text_btn(mut v, "more_p", "加载更多", false, .Core(.LoadMorePlaylist))
+                        }
+                    }
+                    .Search => {
+                        if !items.is_empty() {
+                            text_btn(mut v, "save_ai", "保存为歌单", false, .Core(.SaveAiResultsAsPlaylist))
+                        }
+                        text_btn(mut v, "ai_go", "✦ 生成歌单", false, .Core(.GenerateAiPlaylist))
+                        if !s.core.ai_history.is_empty() {
+                            text_btn(mut v, "ai_clr", "新对话", false, .Core(.ClearAiChat))
+                        }
+                        chip_btn(mut v, "ai_sw", if s.core.ai_mode { "✓ AI 对话" } else { "AI 搜索" }, s.core.ai_mode, .Core(.ToggleAiMode))
+                    }
+                    .LocalPlaylist { idx } => {
+                        text_btn(mut v, "del_lp", "删除歌单", false, .Core(.DeleteLocalPlaylist(idx)))
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_main_page(mut v: ui.View<Msg>, look: Covers, s: State) {
+    let items = s.current_tracks()
+    let loading = match s.core.page {
+        .Daily => s.core.daily_loading
+        .Fm => s.core.fm_loading
+        .Search => s.core.search_loading
+        .Artist => s.core.artist_loading
+        .Liked => s.core.remote_liked_loading
+        .Playlist { .. } => s.core.active_pl_loading
+        .LocalPlaylist { .. } => false
+        .Settings => false
+    }
+    let err = match s.core.page {
+        .Daily => s.core.daily_error
+        .Fm => s.core.fm_error
+        .Search => s.core.search_error
+        .Artist => s.core.artist_error
+        .Liked => s.core.remote_liked_error
+        .Playlist { .. } => s.core.active_pl_error
+        .LocalPlaylist { .. } => ""
+        .Settings => ""
+    }
+    v.col("page", ui.Box { h: px(s.content_h()), gap: 12.0, pad: pad(22.0, 10.0, 22.0, 16.0), style: v.style(ui.Style { clip_children: true }) }) { v =>
+        draw_hero(mut v, look, s, items)
+        if s.core.page == .Search && !s.core.ai_history.is_empty() {
+            let start = if s.core.ai_history.len() > 6 { s.core.ai_history.len() - 6 } else { 0 }
+            let turns = s.core.ai_history.len() / 2
+            let chat_st = ui.Style { radius: 10.0, bg: .Some(ink_a(CARD, 0.9)), border_w: 1.0, border: .Some(white(0.06)) }
+            v.col("ai_hist", ui.Box { gap: 4.0, pad: pad(14.0, 8.0, 14.0, 8.0), style: v.style(chat_st) }) { v =>
+                v.row("ahh", ui.Box { align: .Center }) { v =>
+                    word(mut v, "aht", "✦ 对话记忆（共 $turns 轮 · 可直接追问微调）", type_of(11.5, MEDIUM, BRIGHT))
+                    v.space()
+                    chip_btn(mut v, "ahc", "清空对话", false, .Core(.ClearAiChat))
+                }
+                for i in start..s.core.ai_history.len() {
+                    let h = s.core.ai_history[i]
+                    let is_user = h.role == "user"
+                    let prefix = if is_user { "你：" } else { "AI：" }
+                    line(mut v, "ah$i", "$prefix${h.content}", .Fill, type_of(12.0, REGULAR, if is_user { TEXT } else { DIM }))
+                }
+            }
+        }
+        if loading && items.is_empty() {
+            v.row("ld", ui.Box { h: px(44.0), align: .Center, pad: pad(8.0, 0.0, 0.0, 0.0) }) { v =>
+                let lmsg = if s.core.page == .Search && s.core.ai_mode {
+                    "AI 正在策展并匹配网易云可播曲目..."
+                } else {
+                    "正在从网易云音乐加载..."
+                }
+                word(mut v, "lt", lmsg, type_of(14.0, REGULAR, DIM))
+            }
+        } else if !err.is_empty() && items.is_empty() {
+            v.row("er", ui.Box { h: px(44.0), align: .Center, pad: pad(8.0, 0.0, 0.0, 0.0) }) { v =>
+                word(mut v, "et", err, type_of(14.0, REGULAR, BRIGHT))
+            }
+        } else if items.is_empty() {
+            v.row("em", ui.Box { h: px(56.0), align: .Center, pad: pad(8.0, 0.0, 0.0, 0.0) }) { v =>
+                let msg = match s.core.page {
+                    .Search => "在上方搜索框输入歌名或歌手并按回车"
+                    .Liked => "点击任意歌曲旁的 ♡ 收藏到我喜欢的音乐"
+                    _ => "暂无歌曲"
+                }
+                word(mut v, "mt", msg, type_of(14.0, REGULAR, FAINT))
+            }
+        } else {
+            let row_h: f32 = 58.0
+            let first = std.num.min((std.f32.max(s.scroll_y, 0.0) / row_h).to_u64(), items.len())
+            let vis = std.f32.max(s.content_h() - 150.0, 120.0)
+            let end = std.num.min(first + (vis / row_h).to_u64() + 3, items.len())
+            let at = ui.ListAt { first, end, anchor: first, top: first.to_f32() * row_h - std.f32.max(s.scroll_y, 0.0), sticky: .None, count: items.len() }
+            v.list("songs", ui.Box { h: .Fill }, at) { v =>
+                for i in first..end {
+                    draw_track_row(mut v, look, s, items, i, items[i])
+                }
+            }
+            if s.has_more_tracks() {
+                v.row("more_bar", ui.Box { h: px(38.0), align: .Center, justify: .Center, gap: 10.0 }) { v =>
+                    let msg: Msg = match s.core.page {
+                        .Liked => .Core(.LoadMoreLiked)
+                        _ => .Core(.LoadMorePlaylist)
+                    }
+                    let lbl = if loading { "正在加载更多..." } else { "加载更多（已加载 ${items.len()} / ${s.page_total_count()} 首）" }
+                    text_btn(mut v, "mb", lbl, false, msg)
+                }
+            }
+        }
+        v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(.Scroll(dy)) } else { .Pass } }
+    }
+}
+
+priv fn draw_lyrics_panel(mut v: ui.View<Msg>, s: State, big: bool) {
+    v.col("lyrics", ui.Box { h: .Fill, gap: 6.0, pad: pad(16.0, 12.0, 16.0, 12.0) }) { v =>
+        if s.core.lyrics_loading {
+            line(mut v, "l_ld", "正在加载歌词...", .Fill, type_of(14.0, REGULAR, DIM))
+            return
+        }
+        if !s.core.lyrics_error.is_empty() {
+            line(mut v, "l_er", s.core.lyrics_error, .Fill, type_of(13.5, REGULAR, BRIGHT))
+            return
+        }
+        if s.core.lyrics.pure_music {
+            line(mut v, "l_pm", "纯音乐，请欣赏", .Fill, type_of(18.0, MEDIUM, DIM))
+            return
+        }
+        let lines = s.core.lyrics.lines
+        if lines.is_empty() {
+            line(mut v, "l_em", "暂无歌词", .Fill, type_of(15.0, REGULAR, FAINT))
+            return
+        }
+        let cur = s.active_lyric_idx()
+        let before: u64 = if big { 4 } else { 5 }
+        let after: u64 = if big { 6 } else { 8 }
+        let start = if cur > before { cur - before } else { 0 }
+        let end = std.num.min(cur + after + 1, lines.len())
+        for i in start..end {
+            let lyr = lines[i]
+            let is_cur = i == cur
+            let sz: f32 = if big { if is_cur { 26.0 } else { 18.0 } } else { if is_cur { 17.5 } else { 13.5 } }
+            let fg = if is_cur { BRIGHT } else if i < cur { FAINT } else { DIM }
+            let st = ui.Style { radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(white(0.06)) }
+            v.col("ll$i", ui.Box { gap: 2.0, pad: pad(6.0, 4.0, 6.0, 4.0), style: v.style(st) }) { v =>
+                v.on_click(.Core(.SeekTo(lyr.at_ms)))
+                line(mut v, "tx", lyr.text, .Fill, type_of(sz, if is_cur { BOLD } else { REGULAR }, fg))
+                if !lyr.trans.is_empty() {
+                    line(mut v, "tr", lyr.trans, .Fill, type_of(std.f32.max(sz - 4.0, 12.0), REGULAR, if is_cur { TEXT } else { FAINT }))
+                }
+                if !lyr.roman.is_empty() && is_cur {
+                    line(mut v, "rm", lyr.roman, .Fill, type_of(12.0, REGULAR, FAINT))
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_queue_panel(mut v: ui.View<Msg>, look: Covers, s: State) {
+    let row_h: f32 = 52.0
+    let total = s.core.queue.order.len()
+    let qy = std.f32.clamp(s.queue_scroll_y, 0.0, s.queue_max_scroll())
+    let first = std.num.min((qy / row_h).to_u64(), total)
+    let end = std.num.min(first + (s.queue_view_h() / row_h).to_u64() + 3, total)
+    let at = ui.ListAt { first, end, anchor: first, top: first.to_f32() * row_h - qy, sticky: .None, count: total }
+    v.col("queue", ui.Box { h: .Fill, gap: 6.0, pad: pad(12.0, 8.0, 12.0, 8.0), style: v.style(ui.Style { clip_children: true }) }) { v =>
+        v.row("qh", ui.Box { h: px(32.0), align: .Center }) { v =>
+            word(mut v, "qt", "共 ${s.core.queue.len()} 首", type_of(12.5, REGULAR, FAINT))
+            v.space()
+            chip_btn(mut v, "clr", "清空", false, .Core(.ClearQueue))
+        }
+        v.list("qlist", ui.Box { h: .Fill }, at) { v =>
+            for pos in first..end {
+                let tid = s.core.queue.order[pos]
+                let .Some(t) = s.core.lib.track(tid) else { continue }
+                let is_cur = s.core.queue.cursor == .Some(pos)
+                let st = ui.Style { radius: 7.0, bg: .Some(if is_cur { ink_a(BLOOD, 0.16) } else { ui.Color.clear() }), hover_bg: .Some(white(0.07)) }
+                v.row("q$pos", ui.Box { h: px(48.0), gap: 8.0, align: .Center, pad: pad(6.0, 0.0, 6.0, 0.0), style: v.style(st) }) { v =>
+                    v.on_click(.Core(.PlayQueuePos(pos)))
+                    draw_cover(mut v, look, "qc", t.cover_url, t.title, 34.0, 5.0)
+                    v.col("qm", ui.Box { gap: 1.0 }) { v =>
+                        line(mut v, "qt", t.title, .Fill, type_of(13.0, if is_cur { HALF } else { REGULAR }, if is_cur { BRIGHT } else { TEXT }))
+                        line(mut v, "qa", t.artist, .Fill, type_of(11.5, REGULAR, FAINT))
+                    }
+                    chip_btn(mut v, "rm", "×", false, .Core(.RemoveQueuePos(pos)))
+                }
+            }
+        }
+        v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(.QueueScroll(dy)) } else { .Pass } }
+    }
+}
+
+priv fn draw_drawer(mut v: ui.View<Msg>, look: Covers, s: State) {
+    v.col("drawer", ui.Box { w: px(RIGHT_W), h: .Fill, style: v.style(ui.Style { bg: .Some(ink(SIDE)), border_w: 1.0, border: .Some(white(0.05)) }) }) { v =>
+        v.row("tabs", ui.Box { h: px(TOP_H), gap: 8.0, align: .Center, pad: pad(16.0, 14.0, 12.0, 6.0) }) { v =>
+            chip_btn(mut v, "tl", "歌词", s.core.drawer == .Lyrics, .Core(.ToggleDrawer(.Lyrics)))
+            chip_btn(mut v, "tq", "队列", s.core.drawer == .Queue, .Core(.ToggleDrawer(.Queue)))
+            v.space()
+            chip_btn(mut v, "cl", "×", false, .Core(.ToggleDrawer(s.core.drawer)))
+        }
+        if s.core.drawer == .Lyrics {
+            draw_lyrics_panel(mut v, s, false)
+        } else {
+            draw_queue_panel(mut v, look, s)
+        }
+    }
+}
+
+priv fn draw_stage(mut v: ui.View<Msg>, look: Covers, s: State) {
+    let cover_url = if s.core.current_track() is .Some(t) { t.cover_url.clone() } else { "" }
+    let tint = look.tint(cover_url, 256)
+    let st = ui.Style { gradient: .Some(ui.Gradient { from: ink_a(tint, 0.85), to: ink(BACK) }) }
+    v.col("stage", ui.Box { h: px(s.body_h()), gap: 16.0, pad: pad(36.0, 28.0, 36.0, 20.0), style: v.style(st) }) { v =>
+        v.row("sh", ui.Box { h: px(36.0), align: .Center }) { v =>
+            word(mut v, "lbl", "正在播放", type_of(14.0, MEDIUM, DIM))
+            v.space()
+            text_btn(mut v, "dn", "收起", false, .ToggleStage)
+        }
+        v.row("sb", ui.Box { h: .Fill, gap: 40.0, align: .Center }) { v =>
+            v.col("left", ui.Box { w: px(320.0), gap: 16.0, align: .Center, justify: .Center }) { v =>
+                let .Some(t) = s.core.current_track() else {
+                    word(mut v, "none", "暂无播放", type_of(18.0, MEDIUM, DIM))
+                    return
+                }
+                draw_cover(mut v, look, "big_c", t.cover_url, t.title, 280.0, 14.0)
+                line(mut v, "bt", t.title, .Fill, type_of(22.0, BOLD, TEXT))
+                line(mut v, "ba", t.artist, .Fill, type_of(15.0, REGULAR, DIM))
+            }
+            v.col("right", ui.Box { h: .Fill, justify: .Center }) { v =>
+                draw_lyrics_panel(mut v, s, true)
+            }
+        }
+    }
+}
+
+priv fn draw_bar(mut v: ui.View<Msg>, look: Covers, s: State) {
+    let ratio = s.done_ratio()
+    let x = ratio * s.w
+    v.stack("bar", ui.Box { h: px(BAR_H + 6.0) }) { v =>
+        v.col("bg_wrap", ui.Box { h: .Fill, pad: pad(0.0, 8.0, 0.0, 0.0) }) { v =>
+            v.rect("bg", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ink(BAR)) }) })
+        }
+        v.row("controls", ui.Box { h: .Fill, align: .Center, pad: pad(16.0, 10.0, 16.0, 0.0) }) { v =>
+            // Left: current track
+            v.row("now", ui.Box { w: px(std.f32.max(s.w * 0.30, 220.0)), gap: 12.0, align: .Center }) { v =>
+                let .Some(t) = s.core.current_track() else {
+                    line(mut v, "idle", "云音就绪 · 点击任意歌曲播放", .Fill, type_of(13.5, REGULAR, FAINT))
+                    return
+                }
+                v.stack("mc", ui.Box { w: px(52.0), h: px(52.0) }) { v =>
+                    draw_cover(mut v, look, "c", t.cover_url, t.title, 52.0, 7.0)
+                    v.button_box("open", "全屏歌词", .Fill, .Fill, v.style(bare()), .ToggleStage)
+                }
+                v.col("meta", ui.Box { gap: 2.0, style: v.style(ui.Style { clip_children: true }) }) { v =>
+                    line(mut v, "t", t.title, .Fill, type_of(14.0, MEDIUM, TEXT))
+                    let sub = if s.core.play.status == .Failed && !s.core.play.error.is_empty() {
+                        s.core.play.error.clone()
+                    } else {
+                        t.artist.clone()
+                    }
+                    line(mut v, "a", sub, .Fill, type_of(12.0, REGULAR, if s.core.play.status == .Failed { BRIGHT } else { DIM }))
+                }
+                let lk = s.core.current_liked()
+                chip_btn(mut v, "like", if lk { "♥" } else { "♡" }, lk, .Core(.ToggleLikeCurrent))
+            }
+            // Center: transport
+            v.row("mid", ui.Box { h: .Fill, gap: 10.0, align: .Center, justify: .Center }) { v =>
+                let rep_lbl = match s.core.queue.repeat {
+                    .Off => "顺"
+                    .All => "循"
+                    .One => "1"
+                }
+                chip_btn(mut v, "shuf", "随", s.core.queue.shuffle, .Core(.ToggleShuffle))
+                chip_btn(mut v, "prev", "⏮", false, .Core(.PrevTrack))
+                let is_playing = s.core.play.status == .Playing
+                let is_loading = s.core.play.status == .Loading
+                let p_lbl = if is_loading { "…" } else if is_playing { "❚❚" } else { "▶" }
+                let pst = ui.Style { corners: .Circle, bg: .Some(ink(BLOOD)), hover_bg: .Some(ink(BRIGHT)) }
+                v.col("play", ui.Box { w: px(42.0), h: px(42.0), align: .Center, justify: .Center, style: v.style(pst) }) { v =>
+                    v.on_click(.Core(.TogglePlay))
+                    word(mut v, "pi", p_lbl, type_of(15.0, BOLD, 0xffffff))
+                }
+                chip_btn(mut v, "next", "⏭", false, .Core(.NextTrack))
+                chip_btn(mut v, "rep", rep_lbl, s.core.queue.repeat != .Off, .Core(.CycleRepeat))
+            }
+            // Right: time + drawers + volume
+            v.row("right", ui.Box { w: px(std.f32.max(s.w * 0.30, 220.0)), gap: 8.0, align: .Center, justify: .End }) { v =>
+                word(mut v, "clk", "${core.format_clock(s.core.play.pos_ms)} / ${core.format_clock(s.core.play.dur_ms)}", digits(12.0, DIM, .Right))
+                chip_btn(mut v, "lyr", "词", s.core.drawer == .Lyrics, .Core(.ToggleDrawer(.Lyrics)))
+                chip_btn(mut v, "que", "列", s.core.drawer == .Queue, .Core(.ToggleDrawer(.Queue)))
+                chip_btn(mut v, "mut", if s.core.play.muted || s.core.play.volume == 0 { "🔇" } else { "🔊" }, s.core.play.muted, .Core(.ToggleMute))
+                let vol_w: f32 = 72.0
+                let vol_fill = (if s.core.play.muted { 0.0 } else { s.core.play.volume.to_f32() / 100.0 }) * vol_w
+                v.stack("vol", ui.Box { w: px(vol_w), h: px(16.0) }) { v =>
+                    v.on_drag { e => .Some(.SetVol(e.ratio_x())) }
+                    v.col("vl", ui.Box { h: .Fill, justify: .Center }) { v =>
+                        v.row("tr", ui.Box { h: px(4.0), style: v.style(ui.Style { corners: .Capsule, bg: .Some(white(0.14)) }) }) { v =>
+                            v.rect("vf", ui.Box { w: px(vol_fill), h: .Fill, style: v.style(ui.Style { corners: .Capsule, bg: .Some(ink(TEXT)) }) })
+                        }
+                    }
+                }
+            }
+        }
+        // Full-width crimson progress vein
+        v.stack("vein", ui.Box { w: px(s.w), h: px(14.0) }) { v =>
+            v.on_drag { e =>
+                match e.kind {
+                    .Cancel => .Some(.ScrubCancel)
+                    .End => .Some(.ScrubEnd(e.ratio_x()))
+                    _ => .Some(.Scrub(e.ratio_x()))
+                }
+            }
+            v.col("ln", ui.Box { h: .Fill, justify: .Center }) { v =>
+                v.row("row", ui.Box { h: px(3.0) }) { v =>
+                    v.rect("on", ui.Box { w: px(x), h: .Fill, style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: ink(0x5e0716), to: ink(BRIGHT) }) }) })
+                    v.rect("off", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(white(0.10)) }) })
+                }
+            }
+            if s.core.play.track is .Some(_) {
+                v.row("kn", ui.Box { h: .Fill, align: .Center, pad: pad(std.f32.clamp(x - 5.0, 0.0, s.w - 10.0), 0.0, 0.0, 0.0) }) { v =>
+                    v.rect("k", ui.Box { w: px(10.0), h: px(10.0), style: v.style(ui.Style { corners: .Circle, bg: .Some(ink(BRIGHT)) }) })
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_qr_modal(mut v: ui.View<Msg>, look: Covers, s: State) {
+    v.stack("qr_over", ui.Box { h: .Fill }) { v =>
+        v.col("dim", ui.Box { h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(ink_a(0x000000, 0.68)) }) }) { v =>
+            let card_st = ui.Style { radius: 16.0, bg: .Some(ink(CARD)), border_w: 1.0, border: .Some(white(0.12)) }
+            v.col("card", ui.Box { w: px(330.0), gap: 14.0, align: .Center, pad: pad(24.0, 22.0, 24.0, 22.0), style: v.style(card_st) }) { v =>
+                v.row("h", ui.Box { align: .Center }) { v =>
+                    word(mut v, "t", "扫码登录网易云音乐", type_of(17.0, BOLD, TEXT))
+                    v.space()
+                    chip_btn(mut v, "x", "×", false, .Core(.CloseLogin))
+                }
+                v.col("box", ui.Box { w: px(208.0), h: px(208.0), align: .Center, justify: .Center, style: v.style(ui.Style { radius: 10.0, bg: .Some(ink(0xffffff)) }) }) { v =>
+                    if !look.qr_id.is_none() {
+                        v.image("qr", ui.Size { w: 192.0, h: 192.0 }, look.qr_id)
+                    } else {
+                        word(mut v, "ld", "生成中...", type_of(14.0, REGULAR, BACK))
+                    }
+                }
+                word(mut v, "msg", s.core.qr.message, type_of(13.0, REGULAR, DIM))
+                v.row("btns", ui.Box { gap: 10.0, align: .Center }) { v =>
+                    text_btn(mut v, "ref", "刷新二维码", false, .Core(.OpenLogin))
+                    if s.core.user.logged_in {
+                        text_btn(mut v, "lo", "退出登录", false, .Core(.Logout))
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_ai_modal(mut v: ui.View<Msg>, s: State) {
+    let field_st = ui.Style { color: .Some(ink(TEXT)), font: ui.Font.sized(13.5, REGULAR), bg: .Some(ui.Color.clear()) }
+    let box_st = ui.Style { radius: 8.0, bg: .Some(ink_a(0x000000, 0.45)), border_w: 1.0, border: .Some(white(0.10)) }
+    v.col("ai_dim", ui.Box { h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(ink_a(0x000000, 0.68)) }) }) { v =>
+        let card_st = ui.Style { radius: 16.0, bg: .Some(ink(CARD)), border_w: 1.0, border: .Some(white(0.12)) }
+        v.col("ai_card", ui.Box { w: px(480.0), gap: 12.0, pad: pad(24.0, 20.0, 24.0, 20.0), style: v.style(card_st) }) { v =>
+            v.row("h", ui.Box { align: .Center }) { v =>
+                word(mut v, "t", "✦ AI 大模型设置（OpenAI 兼容）", type_of(16.5, BOLD, TEXT))
+                v.space()
+                chip_btn(mut v, "x", "×", false, .Core(.CloseAiConfig))
+            }
+            v.row("presets", ui.Box { gap: 8.0, align: .Center }) { v =>
+                word(mut v, "pl", "快捷预设：", type_of(12.0, REGULAR, FAINT))
+                chip_btn(mut v, "p_ds", "DeepSeek", s.core.ai_model == "deepseek-chat", .Core(.ApplyAiPreset { api_base: "https://api.deepseek.com/v1", model: "deepseek-chat" }))
+                chip_btn(mut v, "p_oa", "OpenAI", s.core.ai_model == "gpt-4o-mini", .Core(.ApplyAiPreset { api_base: "https://api.openai.com/v1", model: "gpt-4o-mini" }))
+                chip_btn(mut v, "p_qw", "通义千问", s.core.ai_model == "qwen-plus", .Core(.ApplyAiPreset { api_base: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-plus" }))
+                chip_btn(mut v, "p_ol", "Ollama", s.core.ai_api_base.contains("11434"), .Core(.ApplyAiPreset { api_base: "http://127.0.0.1:11434/v1", model: "qwen2.5:7b" }))
+            }
+            v.col("f_base", ui.Box { gap: 4.0 }) { v =>
+                word(mut v, "lb", "API Base URL", type_of(12.0, REGULAR, DIM))
+                v.row("ib", ui.Box { h: px(36.0), align: .Center, pad: pad(10.0, 0.0, 10.0, 0.0), style: v.style(box_st) }) { v =>
+                    v.field("ab", "https://api.deepseek.com/v1", s.core.ai_api_base, ui.FieldSpec { h: px(30.0), style: v.style(field_st) }) { move x => .Core(.SetAiBase(x)) }
+                }
+            }
+            v.col("f_key", ui.Box { gap: 4.0 }) { v =>
+                word(mut v, "lk", "API Key（本地保存于 ~/.config/mymusic/ai.json）", type_of(12.0, REGULAR, DIM))
+                v.row("ik", ui.Box { h: px(36.0), align: .Center, pad: pad(10.0, 0.0, 10.0, 0.0), style: v.style(box_st) }) { v =>
+                    v.field("ak", "sk-...（本地 Ollama 可留空）", s.core.ai_api_key, ui.FieldSpec { h: px(30.0), style: v.style(field_st) }) { move x => .Core(.SetAiKey(x)) }
+                }
+            }
+            v.col("f_mod", ui.Box { gap: 4.0 }) { v =>
+                word(mut v, "lm", "模型名称（Model）", type_of(12.0, REGULAR, DIM))
+                v.row("im", ui.Box { h: px(36.0), align: .Center, pad: pad(10.0, 0.0, 10.0, 0.0), style: v.style(box_st) }) { v =>
+                    v.field("am", "deepseek-chat / gpt-4o-mini / qwen-plus", s.core.ai_model, ui.FieldSpec { h: px(30.0), style: v.style(field_st) }) { move x => .Core(.SetAiModel(x)) }
+                }
+            }
+            if !s.core.ai_test_status.is_empty() {
+                line(mut v, "st", s.core.ai_test_status, .Fill, type_of(12.5, REGULAR, if s.core.ai_test_status.starts_with("✓") { TEXT } else { BRIGHT }))
+            }
+            v.row("acts", ui.Box { gap: 10.0, align: .Center, pad: pad(0.0, 6.0, 0.0, 0.0) }) { v =>
+                text_btn(mut v, "test", if s.core.ai_testing { "测试中..." } else { "测试连接" }, false, .Core(.TestAiConfig))
+                v.space()
+                text_btn(mut v, "cancel", "取消", false, .Core(.CloseAiConfig))
+                text_btn(mut v, "save", "保存配置", true, .Core(.SaveAiConfig))
+            }
+        }
+    }
+}
+
+priv fn draw_palette(mut v: ui.View<Msg>, s: State) {
+    let field_st = ui.Style { color: .Some(ink(TEXT)), font: ui.Font.sized(15.0, REGULAR), bg: .Some(ui.Color.clear()) }
+    v.col("pal_dim", ui.Box { h: .Fill, align: .Center, pad: pad(0.0, 96.0, 0.0, 0.0), style: v.style(ui.Style { bg: .Some(ink_a(0x000000, 0.56)) }) }) { v =>
+        let card_st = ui.Style { radius: 14.0, bg: .Some(ink(CARD)), border_w: 1.0, border: .Some(white(0.14)) }
+        v.col("pal", ui.Box { w: px(460.0), gap: 6.0, pad: pad(14.0, 12.0, 14.0, 12.0), style: v.style(card_st) }) { v =>
+            v.row("inp", ui.Box { h: px(38.0), align: .Center, pad: pad(8.0, 0.0, 8.0, 0.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(ink_a(0x000000, 0.4)) }) }) { v =>
+                v.field("pq", "输入命令...", s.core.palette_query, ui.FieldSpec { h: px(32.0), style: v.style(field_st) }) { move q => .Core(.SetPaletteQuery(q)) }
+                v.on_key(.Escape, ui.Mods {}, .Core(.ClosePalette))
+                chip_btn(mut v, "px", "×", false, .Core(.ClosePalette))
+            }
+            let items = core.filter_palette(s.core.palette_query)
+            for i in 0..std.num.min(items.len(), 8) {
+                let it = items[i]
+                let st = ui.Style { radius: 7.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(white(0.10)) }
+                v.row("pi$i", ui.Box { h: px(36.0), align: .Center, pad: pad(10.0, 0.0, 10.0, 0.0), style: v.style(st) }) { v =>
+                    v.on_click(.Core(.RunPalette(it.cmd)))
+                    line(mut v, "l", it.label, .Fill, type_of(14.0, REGULAR, TEXT))
+                    word(mut v, "h", it.hint, type_of(12.0, REGULAR, FAINT))
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_chat_turn(mut v: ui.View<Msg>, look: Covers, s: State, turn_idx: u64, turn: core.AiTurn) {
+    if turn.role == "user" {
+        v.row("u$turn_idx", ui.Box { pad: pad(80.0, 4.0, 24.0, 4.0), justify: .End }) { v =>
+            let ub = ui.Style {
+                radius: 16.0
+                bg: .Some(ink_a(BLOOD, 0.28))
+                border_w: 1.0
+                border: .Some(ink_a(BRIGHT, 0.35))
+            }
+            v.row("ub", ui.Box { w: .Hug, pad: pad(16.0, 10.0, 16.0, 10.0), style: v.style(ub) }) { v =>
+                word(mut v, "ut", turn.content, type_of(14.5, REGULAR, TEXT))
+            }
+        }
+        return
+    }
+    // Assistant bubble with embedded playable playlist card
+    let card_w = std.f32.max(s.main_w() - 128.0, 300.0)
+    v.row("a$turn_idx", ui.Box { gap: 12.0, align: .Start, pad: pad(24.0, 4.0, 24.0, 8.0) }) { v =>
+        v.col("av", ui.Box { w: px(32.0), h: px(32.0), align: .Center, justify: .Center, style: v.style(ui.Style { corners: .Circle, bg: .Some(ink(BLOOD)) }) }) { v =>
+            word(mut v, "ai", "✦", type_of(14.0, BOLD, 0xffffff))
+        }
+        let ab = ui.Style {
+            radius: 14.0
+            bg: .Some(ink(CARD))
+            border_w: 1.0
+            border: .Some(white(0.08))
+        }
+        v.col("card", ui.Box { w: px(card_w), gap: 8.0, pad: pad(16.0, 14.0, 16.0, 12.0), style: v.style(ab) }) { v =>
+            let trace_open = s.is_trace_open(turn_idx)
+            if turn.tracks.is_empty() {
+                v.row("erow", ui.Box { gap: 10.0, align: .Center }) { v =>
+                    line(mut v, "msg", turn.content, .Fill, type_of(14.0, REGULAR, if turn.title == "出错了" { BRIGHT } else { TEXT }))
+                    if !turn.trace.is_empty() {
+                        let tlbl = if trace_open { "▾ 收起调用 (${turn.trace.len()})" } else { "▸ 思考与调用 (${turn.trace.len()})" }
+                        chip_btn(mut v, "tr_btn", tlbl, trace_open, .ToggleTrace(turn_idx))
+                    }
+                }
+            } else {
+                // Embedded playlist card header
+                v.row("ph", ui.Box { gap: 10.0, align: .Center }) { v =>
+                    v.col("pm", ui.Box { gap: 2.0, style: v.style(ui.Style { clip_children: true }) }) { v =>
+                        let ptitle = if !turn.title.is_empty() { turn.title.clone() } else { "AI 推荐歌单" }
+                        line(mut v, "pt", "✦ $ptitle  ·  ${turn.tracks.len()} 首", .Fill, type_of(15.5, BOLD, TEXT))
+                        if !turn.description.is_empty() {
+                            line(mut v, "pd", turn.description, .Fill, type_of(12.5, REGULAR, DIM))
+                        }
+                    }
+                    if !turn.trace.is_empty() {
+                        let tlbl = if trace_open { "▾ 收起过程" } else { "▸ 思考/调用 (${turn.trace.len()})" }
+                        chip_btn(mut v, "tr_btn", tlbl, trace_open, .ToggleTrace(turn_idx))
+                    }
+                    text_btn(mut v, "pa", "▶ 播放全部", true, .Core(.PlayAiTurn { turn_idx, at: 0 }))
+                    text_btn(mut v, "sv", "保存歌单", false, .Core(.SaveAiTurnPlaylist(turn_idx)))
+                }
+            }
+            if !turn.trace.is_empty() && trace_open {
+                let tr_st = ui.Style {
+                    radius: 8.0
+                    bg: .Some(ink_a(0x000000, 0.48))
+                    border_w: 1.0
+                    border: .Some(white(0.08))
+                }
+                v.col("trace", ui.Box { gap: 3.0, pad: pad(12.0, 8.0, 12.0, 8.0), style: v.style(tr_st) }) { v =>
+                    for k in 0..turn.trace.len() {
+                        line(mut v, "tl$k", turn.trace[k], .Fill, type_of(11.5, REGULAR, DIM))
+                    }
+                }
+            }
+            if turn.tracks.is_empty() { return }
+            // Embedded clickable song rows
+            for ti in 0..turn.tracks.len() {
+                let tr = turn.tracks[ti]
+                let is_playing = s.core.now_id() == tr.id && !tr.id.is_empty()
+                let rst = ui.Style {
+                    radius: 8.0
+                    bg: .Some(if is_playing { ink_a(BLOOD, 0.18) } else { white(0.03) })
+                    hover_bg: .Some(white(0.09))
+                }
+                v.row("t$ti", ui.Box { h: px(44.0), gap: 10.0, align: .Center, pad: pad(10.0, 0.0, 10.0, 0.0), style: v.style(rst) }) { v =>
+                    v.on_click(.Core(.PlayAiTurn { turn_idx, at: ti }))
+                    word(mut v, "n", if is_playing { "▶" } else { "${ti + 1}" }, type_of(12.0, MEDIUM, if is_playing { BRIGHT } else { FAINT }))
+                    draw_cover(mut v, look, "c", tr.cover_url, tr.title, 30.0, 5.0)
+                    v.col("m", ui.Box { gap: 1.0, style: v.style(ui.Style { clip_children: true }) }) { v =>
+                        line(mut v, "tt", tr.title, .Fill, type_of(13.5, if is_playing { HALF } else { MEDIUM }, if is_playing { BRIGHT } else { TEXT }))
+                        line(mut v, "ta", tr.artist, .Fill, type_of(11.5, REGULAR, DIM))
+                    }
+                    if tr.duration_ms > 0 {
+                        word(mut v, "d", core.format_clock(tr.duration_ms), digits(11.5, FAINT, .Right))
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_chat_empty(mut v: ui.View<Msg>) {
+    v.col("empty", ui.Box { h: .Fill, gap: 16.0, align: .Center, justify: .Center, pad: pad(24.0, 0.0, 24.0, 24.0) }) { v =>
+        v.col("badge", ui.Box { w: px(52.0), h: px(52.0), align: .Center, justify: .Center, style: v.style(ui.Style { corners: .Circle, bg: .Some(ink_a(BLOOD, 0.25)), border_w: 1.0, border: .Some(ink_a(BRIGHT, 0.45)) }) }) { v =>
+            word(mut v, "sp", "✦", type_of(24.0, BOLD, BRIGHT))
+        }
+        word(mut v, "hi", "今天想听点什么？", type_of(24.0, BOLD, TEXT))
+        word(mut v, "sub", "像聊天一样描述心情、场景或喜欢的风格，AI 会生成可直接播放的歌单，并记住上下文支持追问微调", type_of(13.5, REGULAR, DIM))
+        v.row("chips1", ui.Box { gap: 10.0, align: .Center }) { v =>
+            text_btn(mut v, "c1", "深夜写代码的安静纯音乐", false, .Core(.SendAiPrompt("深夜写代码的安静纯音乐")))
+            text_btn(mut v, "c2", "周杰伦早期 R&B 抒情歌", false, .Core(.SendAiPrompt("周杰伦早期 R&B 抒情歌")))
+        }
+        v.row("chips2", ui.Box { gap: 10.0, align: .Center }) { v =>
+            text_btn(mut v, "c3", "跑步时超燃的华语摇滚", false, .Core(.SendAiPrompt("跑步时超燃的华语摇滚")))
+            text_btn(mut v, "c4", "适合雨天发呆的轻爵士", false, .Core(.SendAiPrompt("适合雨天发呆的轻爵士")))
+        }
+    }
+}
+
+priv fn draw_settings_page(mut v: ui.View<Msg>, s: State) {
+    let field_st = ui.Style { color: .Some(ink(TEXT)), font: ui.Font.sized(13.5, REGULAR), bg: .Some(ui.Color.clear()) }
+    let box_st = ui.Style { radius: 8.0, bg: .Some(ink_a(0x000000, 0.45)), border_w: 1.0, border: .Some(white(0.10)) }
+    let card_st = ui.Style { radius: 14.0, bg: .Some(ink(CARD)), border_w: 1.0, border: .Some(white(0.08)) }
+    let inner_w = std.f32.max(std.f32.min(s.main_w() - 56.0, 680.0), 340.0)
+    v.col("settings_page", ui.Box { h: px(s.body_h()), gap: 18.0, pad: pad(28.0, 28.0, 28.0, 24.0), style: v.style(ui.Style { bg: .Some(ink(BACK)), clip_children: true }) }) { v =>
+        v.col("sh", ui.Box { gap: 4.0 }) { v =>
+            word(mut v, "st_t", "设置", type_of(26.0, BOLD, TEXT))
+            word(mut v, "st_s", "配置 AI 大模型、网易云账号与播放偏好", type_of(13.0, REGULAR, DIM))
+        }
+        // Card 1: AI LLM Config
+        v.col("ai_card", ui.Box { w: px(inner_w), gap: 12.0, pad: pad(22.0, 20.0, 22.0, 20.0), style: v.style(card_st) }) { v =>
+            v.row("ah", ui.Box { align: .Center }) { v =>
+                word(mut v, "at", "✦ AI 大模型（OpenAI 兼容）", type_of(16.0, BOLD, TEXT))
+                v.space()
+                word(mut v, "am", s.core.ai_model, type_of(12.0, REGULAR, FAINT))
+            }
+            v.row("presets", ui.Box { gap: 8.0, align: .Center }) { v =>
+                word(mut v, "pl", "预设：", type_of(12.5, REGULAR, FAINT))
+                chip_btn(mut v, "p_ds", "DeepSeek", s.core.ai_model == "deepseek-chat", .Core(.ApplyAiPreset { api_base: "https://api.deepseek.com/v1", model: "deepseek-chat" }))
+                chip_btn(mut v, "p_oa", "OpenAI", s.core.ai_model == "gpt-4o-mini", .Core(.ApplyAiPreset { api_base: "https://api.openai.com/v1", model: "gpt-4o-mini" }))
+                chip_btn(mut v, "p_qw", "通义千问", s.core.ai_model == "qwen-plus", .Core(.ApplyAiPreset { api_base: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-plus" }))
+                chip_btn(mut v, "p_ol", "Ollama", s.core.ai_api_base.contains("11434"), .Core(.ApplyAiPreset { api_base: "http://127.0.0.1:11434/v1", model: "qwen2.5:7b" }))
+            }
+            v.col("f_base", ui.Box { gap: 4.0 }) { v =>
+                word(mut v, "lb", "API Base URL", type_of(12.5, REGULAR, DIM))
+                v.row("ib", ui.Box { h: px(38.0), align: .Center, pad: pad(12.0, 0.0, 12.0, 0.0), style: v.style(box_st) }) { v =>
+                    v.field("ab", "https://api.deepseek.com/v1", s.core.ai_api_base, ui.FieldSpec { h: px(32.0), style: v.style(field_st) }) { move x => .Core(.SetAiBase(x)) }
+                }
+            }
+            v.col("f_key", ui.Box { gap: 4.0 }) { v =>
+                word(mut v, "lk", "API Key（仅本地保存于 ~/.config/mymusic/ai.json）", type_of(12.5, REGULAR, DIM))
+                v.row("ik", ui.Box { h: px(38.0), align: .Center, pad: pad(12.0, 0.0, 12.0, 0.0), style: v.style(box_st) }) { v =>
+                    v.field("ak", "sk-...（本地 Ollama 可留空）", s.core.ai_api_key, ui.FieldSpec { h: px(32.0), style: v.style(field_st) }) { move x => .Core(.SetAiKey(x)) }
+                }
+            }
+            v.col("f_mod", ui.Box { gap: 4.0 }) { v =>
+                word(mut v, "lm", "模型名称（Model）", type_of(12.5, REGULAR, DIM))
+                v.row("im", ui.Box { h: px(38.0), align: .Center, pad: pad(12.0, 0.0, 12.0, 0.0), style: v.style(box_st) }) { v =>
+                    v.field("am_in", "deepseek-chat / gpt-4o-mini / qwen-plus", s.core.ai_model, ui.FieldSpec { h: px(32.0), style: v.style(field_st) }) { move x => .Core(.SetAiModel(x)) }
+                }
+            }
+            if !s.core.ai_test_status.is_empty() {
+                line(mut v, "st", s.core.ai_test_status, .Fill, type_of(12.5, REGULAR, if s.core.ai_test_status.starts_with("✓") { TEXT } else { BRIGHT }))
+            }
+            v.row("acts", ui.Box { gap: 10.0, align: .Center, pad: pad(0.0, 4.0, 0.0, 0.0) }) { v =>
+                text_btn(mut v, "test", if s.core.ai_testing { "测试中..." } else { "测试连接" }, false, .Core(.TestAiConfig))
+                v.space()
+                text_btn(mut v, "save", "保存配置", true, .Core(.SaveAiConfig))
+            }
+        }
+        // Card 2: Account & Preferences
+        v.col("pref_card", ui.Box { w: px(inner_w), gap: 12.0, pad: pad(22.0, 18.0, 22.0, 18.0), style: v.style(card_st) }) { v =>
+            word(mut v, "pt", "账号与偏好", type_of(16.0, BOLD, TEXT))
+            v.row("acct_r", ui.Box { align: .Center, gap: 10.0 }) { v =>
+                let label = if s.core.user.logged_in {
+                    "当前账号：${s.core.user.nickname}"
+                } else {
+                    "当前账号：未登录（游客模式）"
+                }
+                line(mut v, "al", label, .Fill, type_of(13.5, REGULAR, DIM))
+                text_btn(mut v, "lg_btn", "扫码登录", false, .Core(.OpenLogin))
+                if s.core.user.logged_in {
+                    text_btn(mut v, "lo_btn", "退出登录", false, .Core(.Logout))
+                }
+            }
+            v.row("flt_r", ui.Box { align: .Center, gap: 10.0 }) { v =>
+                line(mut v, "fl", "歌单与「我喜欢的音乐」默认过滤无版权灰歌", .Fill, type_of(13.5, REGULAR, DIM))
+                chip_btn(mut v, "fl_b", if s.core.filter_unplayable { "✓ 已开启" } else { "已关闭" }, s.core.filter_unplayable, .Core(.ToggleFilterUnplayable))
+            }
+            v.row("hist_r", ui.Box { align: .Center, gap: 10.0 }) { v =>
+                line(mut v, "hl", "AI 对话历史（${s.core.ai_history.len()} 条消息 · ~/.config/mymusic/ai_history.json）", .Fill, type_of(13.0, REGULAR, DIM))
+                chip_btn(mut v, "hl_b", "清空对话", false, .Core(.ClearAiChat))
+            }
+        }
+    }
+}
+
+priv fn draw_chat_page(mut v: ui.View<Msg>, look: Covers, s: State) {
+    let field_st = ui.Style { color: .Some(ink(TEXT)), font: ui.Font.sized(14.5, REGULAR), bg: .Some(ui.Color.clear()) }
+    let comp_st = ui.Style {
+        radius: 16.0
+        bg: .Some(ink(CARD))
+        border_w: 1.0
+        border: .Some(ink_a(BRIGHT, 0.35))
+    }
+    v.col("chat_page", ui.Box { h: px(s.body_h()), style: v.style(ui.Style { bg: .Some(ink(BACK)), clip_children: true }) }) { v =>
+        // ChatGPT-style top bar
+        v.row("chead", ui.Box { h: px(54.0), gap: 10.0, align: .Center, pad: pad(22.0, 8.0, 22.0, 6.0), style: v.style(ui.Style { bg: .Some(ink_a(SIDE, 0.65)) }) }) { v =>
+            word(mut v, "ct", "✦ 云音 AI 对话", type_of(16.0, BOLD, TEXT))
+            let mst = ui.Style { corners: .Capsule, bg: .Some(white(0.07)) }
+            v.row("mdl", ui.Box { w: .Hug, h: px(24.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: v.style(mst) }) { v =>
+                word(mut v, "mt", s.core.ai_model, type_of(11.5, MEDIUM, DIM))
+            }
+            v.space()
+            chip_btn(mut v, "kw_sw", "切到关键词搜索", false, .Core(.ToggleAiMode))
+            if !s.core.ai_history.is_empty() {
+                chip_btn(mut v, "new_c", "新对话", false, .Core(.ClearAiChat))
+            }
+        }
+        // Scrollable chat message feed
+        let view_h = s.chat_view_h()
+        if s.core.ai_history.is_empty() && !s.core.search_loading {
+            v.col("ce", ui.Box { h: px(view_h) }) { v => draw_chat_empty(mut v) }
+        } else {
+            let cy = std.f32.clamp(s.chat_scroll_y, 0.0, s.chat_max_scroll())
+            // Compute first visible turn based on cumulative heights
+            let count = s.core.ai_history.len() + if s.core.search_loading { 1 } else { 0 }
+            let y: f32 = 12.0
+            let first: u64 = 0
+            let top: f32 = 12.0 - cy
+            let found = false
+            for i in 0..s.core.ai_history.len() {
+                let th = State.chat_turn_height(s.core.ai_history[i], s.is_trace_open(i))
+                if !found && y + th >= cy {
+                    first = i
+                    top = y - cy
+                    found = true
+                }
+                y += th
+            }
+            if !found && s.core.search_loading {
+                first = s.core.ai_history.len()
+                top = y - cy
+            }
+            let at = ui.ListAt { first, end: count, anchor: first, top, sticky: .None, count }
+            v.col("cfeed", ui.Box { h: px(view_h), style: v.style(ui.Style { clip_children: true }) }) { v =>
+                v.list("msgs", ui.Box { h: .Fill }, at) { v =>
+                    for i in first..s.core.ai_history.len() {
+                        draw_chat_turn(mut v, look, s, i, s.core.ai_history[i])
+                    }
+                    if s.core.search_loading {
+                        v.row("ld_b", ui.Box { gap: 12.0, align: .Center, pad: pad(24.0, 6.0, 24.0, 6.0) }) { v =>
+                            v.col("av", ui.Box { w: px(32.0), h: px(32.0), align: .Center, justify: .Center, style: v.style(ui.Style { corners: .Circle, bg: .Some(ink(BLOOD)) }) }) { v =>
+                                word(mut v, "ai", "✦", type_of(14.0, BOLD, 0xffffff))
+                            }
+                            let ab = ui.Style { radius: 14.0, bg: .Some(ink(CARD)), border_w: 1.0, border: .Some(white(0.08)) }
+                            v.row("tb", ui.Box { w: .Hug, h: px(40.0), align: .Center, pad: pad(16.0, 0.0, 16.0, 0.0), style: v.style(ab) }) { v =>
+                                word(mut v, "tt", "正在思考并从网易云匹配可播歌曲...", type_of(13.5, REGULAR, DIM))
+                            }
+                        }
+                    }
+                }
+                v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(.ChatScroll(dy)) } else { .Pass } }
+            }
+        }
+        // Pinned bottom ChatGPT-style composer
+        v.col("composer_wrap", ui.Box { h: px(78.0), align: .Center, justify: .Center, pad: pad(22.0, 6.0, 22.0, 14.0) }) { v =>
+            v.row("composer", ui.Box { h: px(50.0), gap: 10.0, align: .Center, pad: pad(16.0, 0.0, 8.0, 0.0), style: v.style(comp_st) }) { v =>
+                let ph = if s.core.ai_history.is_empty() {
+                    "发消息给云音 AI，描述想听的风格或心情..."
+                } else {
+                    "继续追问微调，如：去掉电音，再加几首带雨声的钢琴曲..."
+                }
+                v.field("cq", ph, s.core.query, ui.FieldSpec { h: px(36.0), style: v.style(field_st) }) { move q => .Core(.SetQuery(q)) }
+                v.on_key(.Enter, ui.Mods {}, .Core(.SubmitSearch))
+                v.on_key(.Escape, ui.Mods {}, .Escape)
+                text_btn(mut v, "csend", "发送", true, .Core(.SubmitSearch))
+            }
+        }
+    }
+}
+
+pub fn draw(mut v: ui.View<Msg>, look: Covers, s: State) {
+    v.stack("window", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ink(BACK)) }) }) { v =>
+        v.col("shell", ui.Box { h: .Fill }) { v =>
+            if s.staged {
+                draw_stage(mut v, look, s)
+            } else {
+                v.row("body", ui.Box { h: px(s.body_h()) }) { v =>
+                    draw_sidebar(mut v, look, s)
+                    if s.core.page == .Settings {
+                        draw_settings_page(mut v, s)
+                    } else if s.core.page == .Search && s.core.ai_mode {
+                        draw_chat_page(mut v, look, s)
+                    } else {
+                        v.col("main", ui.Box { h: .Fill }) { v =>
+                            draw_topbar(mut v, s)
+                            draw_main_page(mut v, look, s)
+                        }
+                    }
+                    if s.core.drawer != .Hidden {
+                        draw_drawer(mut v, look, s)
+                    }
+                }
+            }
+            draw_bar(mut v, look, s)
+        }
+        if !s.core.toast.is_empty() {
+            v.col("toast_wrap", ui.Box { h: .Fill, align: .Center, justify: .End, pad: pad(0.0, 0.0, 0.0, BAR_H + 22.0) }) { v =>
+                let ts = ui.Style { corners: .Capsule, bg: .Some(ink_a(RAISED, 0.96)), border_w: 1.0, border: .Some(white(0.14)) }
+                v.row("toast", ui.Box { w: .Hug, h: px(34.0), align: .Center, pad: ui.Insets.xy(16.0, 0.0), style: v.style(ts) }) { v =>
+                    word(mut v, "tm", s.core.toast, type_of(13.0, MEDIUM, TEXT))
+                }
+            }
+        }
+        if s.core.qr.active {
+            draw_qr_modal(mut v, look, s)
+        } else if s.core.palette_open {
+            draw_palette(mut v, s)
+        }
+    }
+}

@@ -1,0 +1,142 @@
+namespace api
+
+@derive(std.Json)
+pub struct SavedCookies {
+    pub cookies: Map<str, str> = Map.new()
+    pub uid: u64 = 0
+}
+
+pub struct SessionData {
+    pub cookies: Map<str, str> = Map.new()
+    pub uid: u64 = 0
+    pub cookie_file: str = ""
+}
+
+pub struct Session {
+    priv inner: std.sync.Shared<std.sync.Mutex<SessionData>>
+}
+
+pub fn Session.new(cookie_file: str) -> Session {
+    let data = SessionData { cookie_file: cookie_file.clone() }
+    data.cookies.insert("os", "pc")
+    data.cookies.insert("appver", "2.9.7")
+    Session { inner: std.sync.Shared.new_mutex<SessionData>(data) }
+}
+
+pub fn Session.share(s: Session) -> Session {
+    Session { inner: s.inner.share() }
+}
+
+pub fn Session.release(move s: Session) {
+    let Session { inner } = move s
+    std.sync.Shared.release_with(move inner) { move m => let _ = std.sync.Mutex.into_inner(move m) }
+}
+
+pub fn Session.load(s: Session) needs { std.sys.Fs } {
+    let path = std.sync.Shared.with_mutex<SessionData, str>(s.inner, { (mut d: SessionData) -> str =>
+        d.cookie_file.clone()
+    })
+    if path.is_empty() { return }
+    let .Some(txt) = (try std.sys.Fs.read_text(path)).ok() else { return }
+    let .Some(saved) = (try std.json.decode<SavedCookies>(txt)).ok() else { return }
+    std.sync.Shared.with_mutex<SessionData, ()>(s.inner, { (mut d: SessionData) -> () =>
+        for k in saved.cookies.keys_view() {
+            if saved.cookies.lookup(k) is .Some(v) && !v.is_empty() {
+                d.cookies.insert(k.clone(), v)
+            }
+        }
+        if !d.cookies.contains("os") { d.cookies.insert("os", "pc") }
+        if !d.cookies.contains("appver") { d.cookies.insert("appver", "2.9.7") }
+        if saved.uid > 0 { d.uid = saved.uid }
+    })
+}
+
+pub fn Session.save(s: Session) needs { std.sys.Fs } {
+    let (path, saved) = std.sync.Shared.with_mutex<SessionData, (str, SavedCookies)>(s.inner, { (mut d: SessionData) -> (str, SavedCookies) =>
+        (d.cookie_file.clone(), SavedCookies { cookies: d.cookies.clone(), uid: d.uid })
+    })
+    if path.is_empty() { return }
+    let parent = std.path.parent(path) ?? ""
+    if !parent.is_empty() {
+        if (try std.sys.Fs.make_dir_all(parent)).is_err() { return }
+    }
+    if (try std.sys.write_text(path, std.json.encode(saved))).is_err() {}
+}
+
+pub fn Session.clear(s: Session) needs { std.sys.Fs } {
+    let path = std.sync.Shared.with_mutex<SessionData, str>(s.inner, { (mut d: SessionData) -> str =>
+        d.cookies = Map.new()
+        d.cookies.insert("os", "pc")
+        d.cookies.insert("appver", "2.9.7")
+        d.uid = 0
+        d.cookie_file.clone()
+    })
+    if !path.is_empty() {
+        if (try std.sys.Fs.remove(path)).is_err() {}
+    }
+}
+
+pub fn Session.cookie_header(s: Session) -> str {
+    std.sync.Shared.with_mutex<SessionData, str>(s.inner, { (mut d: SessionData) -> str =>
+        let parts: Vec<str> = []
+        for k in d.cookies.keys_view() {
+            if d.cookies.lookup(k) is .Some(v) {
+                parts.push("$k=$v")
+            }
+        }
+        std.text.join(parts, "; ")
+    })
+}
+
+pub fn Session.csrf(s: Session) -> str {
+    std.sync.Shared.with_mutex<SessionData, str>(s.inner, { (mut d: SessionData) -> str =>
+        d.cookies.lookup("__csrf") ?? ""
+    })
+}
+
+pub fn Session.uid(s: Session) -> u64 {
+    std.sync.Shared.with_mutex<SessionData, u64>(s.inner, { (mut d: SessionData) -> u64 =>
+        d.uid
+    })
+}
+
+pub fn Session.set_uid(s: Session, uid: u64) {
+    std.sync.Shared.with_mutex<SessionData, ()>(s.inner, { (mut d: SessionData) -> () =>
+        d.uid = uid
+    })
+}
+
+pub fn Session.absorb_set_cookies(s: Session, set_cookies: Vec<str>) {
+    if set_cookies.is_empty() { return }
+    std.sync.Shared.with_mutex<SessionData, ()>(s.inner, { (mut d: SessionData) -> () =>
+        for raw in set_cookies {
+            let pair = raw.split(";")[0].trim()
+            let .Some(eq) = (try pair.find("=")).ok() else { continue }
+            let name = pair[0..eq].trim()
+            let val = pair[(eq + 1)..pair.len()].trim()
+            if !name.is_empty() && !val.is_empty() {
+                d.cookies.insert(name, val)
+            }
+        }
+    })
+}
+
+pub fn Session.absorb_cookie_blob(s: Session, blob: str) {
+    if blob.is_empty() { return }
+    std.sync.Shared.with_mutex<SessionData, ()>(s.inner, { (mut d: SessionData) -> () =>
+        for seg in blob.split(";") {
+            let pair = seg.trim()
+            if pair.is_empty() { continue }
+            let .Some(eq) = (try pair.find("=")).ok() else { continue }
+            let name = pair[0..eq].trim()
+            let val = pair[(eq + 1)..pair.len()].trim()
+            let lower = std.text.ascii_lower_str(name)
+            if lower == "path" || lower == "domain" || lower == "expires" || lower == "max-age" || lower == "samesite" || lower == "httponly" || lower == "secure" {
+                continue
+            }
+            if !name.is_empty() && !val.is_empty() {
+                d.cookies.insert(name, val)
+            }
+        }
+    })
+}

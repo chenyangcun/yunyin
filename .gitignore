@@ -1,0 +1,28 @@
+# Build outputs
+/out/
+/mymusic
+/yunyin
+*.dmg
+*.app/
+*.iconset/
+*.icns
+*.o
+*.dylib
+
+# Blood cache / store
+.blood/
+
+# Local runtime / user data (never commit)
+cookies.json
+ai.json
+ai_history.json
+library.json
+state.json
+data/
+
+# OS / Editor
+.DS_Store
+*.swp
+*.bak
+.vscode/
+.idea/

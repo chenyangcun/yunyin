@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+[ "$(uname -s)" = Darwin ] || { echo "package-macos: run on macOS" >&2; exit 1; }
+
+IDENTITY="${CODESIGN_IDENTITY:--}"
+STAGE="out/dmg"
+APP="$STAGE/yunyin.app"
+DMG="out/yunyin.dmg"
+BIN="$APP/Contents/MacOS"
+RES="$APP/Contents/Resources"
+ICONS="out/yunyin.iconset"
+FFMPEG="$PWD/out/ffmpeg"
+
+echo "==> Ensuring minimal audio-only FFmpeg is built..."
+scripts/ffmpeg
+
+rm -rf "$STAGE" "$ICONS" out/icon.png "$DMG"
+mkdir -p "$BIN" "$RES" "$ICONS"
+
+echo "==> Building optimized release binary..."
+export PATH="$HOME/.blood/bin:$PATH"
+blood build gui.main --opt 3 -o "$BIN/yunyin"
+
+echo "==> Copying fonts, license, and Info.plist..."
+cp -R assets/fonts "$RES/fonts"
+cp "$FFMPEG/FFmpeg-LGPL.txt" "$RES/FFmpeg-LGPL.txt"
+cp macos/Info.plist "$APP/Contents/Info.plist"
+
+echo "==> Generating app icon..."
+swift macos/icon.swift out/icon.png
+for size in 16 32 128 256 512; do
+  sips -z "$size" "$size" out/icon.png --out "$ICONS/icon_${size}x${size}.png" >/dev/null
+  sips -z $((size * 2)) $((size * 2)) out/icon.png --out "$ICONS/icon_${size}x${size}@2x.png" >/dev/null
+done
+iconutil -c icns "$ICONS" -o "$RES/yunyin.icns"
+rm -rf "$ICONS" out/icon.png
+
+echo "==> Bundling minimal audio-only FFmpeg dylibs..."
+oldest="$(python3 macos/bundle_libs.py "$BIN/yunyin" "$APP/Contents/Frameworks" "$FFMPEG/lib")"
+plutil -replace LSMinimumSystemVersion -string "$oldest" "$APP/Contents/Info.plist"
+
+echo "==> Codesigning yunyin.app..."
+SIGN=(codesign --force --sign "$IDENTITY")
+[ "$IDENTITY" = - ] || SIGN+=(--options runtime --timestamp)
+for dylib in "$APP"/Contents/Frameworks/*.dylib; do
+  [ -e "$dylib" ] && "${SIGN[@]}" "$dylib"
+done
+"${SIGN[@]}" "$APP"
+codesign --verify --deep --strict "$APP"
+
+echo "==> Creating DMG..."
+ln -s /Applications "$STAGE/Applications"
+hdiutil create -quiet -volname "yunyin" -srcfolder "$STAGE" -format UDZO "$DMG"
+rm "$STAGE/Applications"
+
+echo "==> Done:"
+ls -lh "$DMG"
+du -sh "$APP"
+du -sh "$APP"/Contents/Frameworks/*.dylib | sort -h
+echo "    Minimum macOS: $oldest"

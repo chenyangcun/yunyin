@@ -1,0 +1,201 @@
+namespace core
+
+pub struct Queue {
+    pub items: Vec<u32> = []
+    pub order: Vec<u32> = []
+    pub cursor: Option<u64> = .None
+    pub shuffle: bool = false
+    pub repeat: RepeatMode = .Off
+    pub rng: u64 = 0x9e3779b97f4a7c15
+}
+
+pub fn Queue.len(q: Queue) -> u64 { q.order.len() }
+
+pub fn Queue.is_empty(q: Queue) -> bool { q.order.is_empty() }
+
+pub fn Queue.current(q: Queue) -> Option<u32> {
+    let .Some(pos) = q.cursor else { return .None }
+    q.order.get_cloned(pos)
+}
+
+pub fn Queue.next_id(q: Queue) -> Option<u32> {
+    let .Some(pos) = q.cursor else { return .None }
+    if q.repeat == .One { return q.order.get_cloned(pos) }
+    if pos + 1 < q.order.len() { return q.order.get_cloned(pos + 1) }
+    if q.repeat == .All && !q.order.is_empty() { return q.order.get_cloned(0) }
+    .None
+}
+
+priv fn Queue.rand_u64(mut q: Queue) -> u64 {
+    let x = q.rng
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x = x ^ (x << 17)
+    q.rng = x
+    x
+}
+
+priv fn Queue.shuffle_tail(mut q: Queue, start: u64) {
+    let n = q.order.len()
+    if n <= start + 1 { return }
+    let i = n - 1
+    while i > start {
+        let span = i - start + 1
+        let j = start + (q.rand_u64() % span)
+        let tmp = q.order[i]
+        q.order[i] = q.order[j]
+        q.order[j] = tmp
+        i -= 1
+    }
+}
+
+pub fn Queue.start(mut q: Queue, items: Vec<u32>, at: u64) {
+    q.items = items.clone()
+    q.order = q.items.clone()
+    if q.order.is_empty() {
+        q.cursor = .None
+        return
+    }
+    let idx = if at < q.order.len() { at } else { 0 }
+    if q.shuffle && q.order.len() > 1 {
+        let head = q.order[idx]
+        q.order[idx] = q.order[0]
+        q.order[0] = head
+        q.shuffle_tail(1)
+        q.cursor = .Some(0)
+    } else {
+        q.cursor = .Some(idx)
+    }
+}
+
+pub fn Queue.append(mut q: Queue, id: u32) {
+    q.items.push(id)
+    q.order.push(id)
+    if q.cursor.is_none() { q.cursor = .Some(0) }
+}
+
+pub fn Queue.append_all(mut q: Queue, ids: Vec<u32>) {
+    for id in ids { q.append(id) }
+}
+
+pub fn Queue.play_next(mut q: Queue, id: u32) {
+    q.items.push(id)
+    match q.cursor {
+        .Some(pos) => {
+            let insert_at = std.num.min(pos + 1, q.order.len())
+            let next: Vec<u32> = []
+            for i in 0..insert_at { next.push(q.order[i]) }
+            next.push(id)
+            for i in insert_at..q.order.len() { next.push(q.order[i]) }
+            q.order = next
+        }
+        .None => {
+            q.order.push(id)
+            q.cursor = .Some(0)
+        }
+    }
+}
+
+pub fn Queue.remove_at(mut q: Queue, pos: u64) {
+    if pos >= q.order.len() { return }
+    let next: Vec<u32> = []
+    for i in 0..q.order.len() {
+        if i != pos { next.push(q.order[i]) }
+    }
+    q.order = next
+    if q.order.is_empty() {
+        q.cursor = .None
+        return
+    }
+    if q.cursor is .Some(cur) {
+        if pos < cur {
+            q.cursor = .Some(cur - 1)
+        } else if cur >= q.order.len() {
+            q.cursor = .Some(q.order.len() - 1)
+        }
+    }
+}
+
+pub fn Queue.clear(mut q: Queue) {
+    q.items.clear()
+    q.order.clear()
+    q.cursor = .None
+}
+
+pub fn Queue.jump(mut q: Queue, pos: u64) -> Option<u32> {
+    if pos >= q.order.len() { return .None }
+    q.cursor = .Some(pos)
+    q.order.get_cloned(pos)
+}
+
+pub fn Queue.advance(mut q: Queue, wrap_anyway: bool) -> Option<u32> {
+    if q.order.is_empty() { return .None }
+    let pos = q.cursor ?? 0
+    if q.repeat == .One && !wrap_anyway {
+        return q.order.get_cloned(pos)
+    }
+    if pos + 1 < q.order.len() {
+        q.cursor = .Some(pos + 1)
+        return q.order.get_cloned(pos + 1)
+    }
+    if q.repeat == .All || wrap_anyway {
+        q.cursor = .Some(0)
+        return q.order.get_cloned(0)
+    }
+    .None
+}
+
+pub fn Queue.prev(mut q: Queue) -> Option<u32> {
+    if q.order.is_empty() { return .None }
+    let pos = q.cursor ?? 0
+    if pos > 0 {
+        q.cursor = .Some(pos - 1)
+        return q.order.get_cloned(pos - 1)
+    }
+    if q.repeat == .All {
+        let last = q.order.len() - 1
+        q.cursor = .Some(last)
+        return q.order.get_cloned(last)
+    }
+    q.order.get_cloned(0)
+}
+
+pub fn Queue.toggle_shuffle(mut q: Queue) {
+    let cur_id = q.current()
+    q.shuffle = !q.shuffle
+    if q.order.is_empty() { return }
+    if q.shuffle {
+        if cur_id is .Some(id) {
+            let found: Option<u64> = .None
+            for i in 0..q.order.len() {
+                if q.order[i] == id && found.is_none() { found = .Some(i) }
+            }
+            if found is .Some(pos) {
+                q.order[pos] = q.order[0]
+                q.order[0] = id
+                q.shuffle_tail(1)
+                q.cursor = .Some(0)
+            }
+        } else {
+            q.shuffle_tail(0)
+        }
+    } else {
+        q.order = q.items.clone()
+        if cur_id is .Some(id) {
+            for i in 0..q.order.len() {
+                if q.order[i] == id {
+                    q.cursor = .Some(i)
+                    return
+                }
+            }
+        }
+    }
+}
+
+pub fn Queue.cycle_repeat(mut q: Queue) {
+    q.repeat = match q.repeat {
+        .Off => .All
+        .All => .One
+        .One => .Off
+    }
+}

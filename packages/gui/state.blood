@@ -1,0 +1,218 @@
+namespace gui
+
+pub struct State {
+    pub core: core.State = core.State {}
+    pub w: f32 = 1280.0
+    pub h: f32 = 800.0
+    pub scale: f32 = 1.0
+    pub scroll_y: f32 = 0.0
+    pub queue_scroll_y: f32 = 0.0
+    pub chat_scroll_y: f32 = 0.0
+    pub expanded_traces: Vec<u64> = []
+    pub held_scrub: Option<f32> = .None
+    pub staged: bool = false
+    pub quit: bool = false
+    pub now_ns: u64 = 0
+    pub qr_next_poll_ns: u64 = 0
+    pub toast_hide_ns: u64 = 0
+    pub active_lyric: u64 = 0
+}
+
+pub enum Msg {
+    Pump,
+    Resized { w: f32, h: f32, scale: f32 },
+    Core(core.Msg),
+    Scroll(f32),
+    QueueScroll(f32),
+    ChatScroll(f32),
+    ToggleTrace(u64),
+    ToggleStage,
+    Scrub(f32),
+    ScrubEnd(f32),
+    ScrubCancel,
+    SetVol(f32),
+    Escape,
+    Tick,
+}
+
+pub fn State.main_w(s: State) -> f32 {
+    let side = if s.core.side_compact { SIDE_MINI } else { SIDE_FULL }
+    let right = if s.core.drawer != .Hidden && !s.staged { RIGHT_W } else { 0.0 }
+    std.f32.max(s.w - side - right, 320.0)
+}
+
+pub fn State.body_h(s: State) -> f32 {
+    std.f32.max(s.h - BAR_H - 6.0, 200.0)
+}
+
+pub fn State.content_h(s: State) -> f32 {
+    std.f32.max(s.body_h() - TOP_H, 120.0)
+}
+
+pub fn State.queue_view_h(s: State) -> f32 {
+    std.f32.max(s.content_h() - 56.0, 100.0)
+}
+
+pub fn State.queue_max_scroll(s: State) -> f32 {
+    let row_h: f32 = 52.0
+    let total_h = s.core.queue.order.len().to_f32() * row_h
+    std.f32.max(total_h - s.queue_view_h(), 0.0)
+}
+
+pub fn State.chat_view_h(s: State) -> f32 {
+    // body_h minus chat header (54) and bottom composer (78)
+    std.f32.max(s.body_h() - 132.0, 160.0)
+}
+
+pub fn State.is_trace_open(s: State, turn_idx: u64) -> bool {
+    for id in s.expanded_traces {
+        if id == turn_idx { return true }
+    }
+    false
+}
+
+pub fn State.chat_turn_height(turn: core.AiTurn, trace_open: bool) -> f32 {
+    if turn.role == "user" {
+        return 60.0
+    }
+    let trace_h: f32 = if !turn.trace.is_empty() && trace_open {
+        36.0 + turn.trace.len().to_f32() * 20.0 + 14.0
+    } else if !turn.trace.is_empty() {
+        32.0
+    } else {
+        0.0
+    }
+    if turn.tracks.is_empty() {
+        return 76.0 + trace_h
+    }
+    82.0 + turn.tracks.len().to_f32() * 48.0 + 18.0 + trace_h
+}
+
+pub fn State.chat_total_h(s: State) -> f32 {
+    let h: f32 = 24.0
+    for i in 0..s.core.ai_history.len() {
+        h += State.chat_turn_height(s.core.ai_history[i], s.is_trace_open(i))
+    }
+    if s.core.search_loading { h += 68.0 }
+    h
+}
+
+pub fn State.chat_max_scroll(s: State) -> f32 {
+    std.f32.max(s.chat_total_h() - s.chat_view_h(), 0.0)
+}
+
+pub fn State.done_ratio(s: State) -> f32 {
+    if s.held_scrub is .Some(r) { return std.f32.clamp(r, 0.0, 1.0) }
+    if s.core.play.dur_ms == 0 { return 0.0 }
+    std.f32.clamp((s.core.play.pos_ms.to_f64() / s.core.play.dur_ms.to_f64()).to_f32(), 0.0, 1.0)
+}
+
+pub fn State.active_lyric_idx(s: State) -> u64 {
+    let lines = s.core.lyrics.lines
+    if lines.is_empty() { return 0 }
+    let ms = s.core.play.pos_ms
+    let idx: u64 = 0
+    for i in 0..lines.len() {
+        if lines[i].at_ms <= ms { idx = i } else { break }
+    }
+    idx
+}
+
+pub fn State.current_tracks(s: State) -> Vec<u32> {
+    match s.core.page {
+        .Daily => s.core.daily.clone()
+        .Fm => s.core.fm.clone()
+        .Search => s.core.search_results.clone()
+        .Artist => s.core.artist_results.clone()
+        .Liked => if !s.core.remote_liked.is_empty() || s.core.remote_liked_loading || !s.core.remote_liked_error.is_empty() {
+            s.core.remote_liked.clone()
+        } else {
+            s.core.lib.liked.clone()
+        }
+        .Playlist { .. } => s.core.active_pl_tracks.clone()
+        .LocalPlaylist { idx } => {
+            if s.core.lib.playlists.get_view(idx.to_u64()) is .Some(p) {
+                p.tracks.clone()
+            } else {
+                []
+            }
+        }
+        .Settings => []
+    }
+}
+
+pub fn State.page_title(s: State) -> str {
+    match s.core.page {
+        .Daily => "每日推荐"
+        .Fm => "私人 FM"
+        .Search => if !s.core.ai_plan_title.is_empty() {
+            "✨ ${s.core.ai_plan_title}"
+        } else if s.core.query.is_empty() {
+            if s.core.ai_mode { "AI 智能搜索与歌单生成" } else { "搜索音乐" }
+        } else {
+            if s.core.ai_mode { "AI 搜索：${s.core.query}" } else { "搜索：${s.core.query}" }
+        }
+        .Artist => if s.core.artist_name.is_empty() { "歌手热门" } else { "${s.core.artist_name} · 热门歌曲" }
+        .Liked => "我喜欢的音乐"
+        .Playlist { idx } => {
+            if !s.core.active_pl_name.is_empty() {
+                s.core.active_pl_name.clone()
+            } else if s.core.remote_playlists.get_view(idx.to_u64()) is .Some(p) {
+                p.name.clone()
+            } else {
+                "歌单"
+            }
+        }
+        .LocalPlaylist { idx } => {
+            if s.core.lib.playlists.get_view(idx.to_u64()) is .Some(p) {
+                "✨ ${p.name}"
+            } else {
+                "自定义歌单"
+            }
+        }
+        .Settings => "设置"
+    }
+}
+
+pub fn State.page_subtitle(s: State) -> str {
+    match s.core.page {
+        .Daily => "根据你的网易云音乐口味每日更新"
+        .Fm => "私人专属随机推荐，随时换一批新歌"
+        .Search => if !s.core.ai_plan_desc.is_empty() {
+            s.core.ai_plan_desc.clone()
+        } else if s.core.ai_mode {
+            let turns = s.core.ai_history.len() / 2
+            "模型：${s.core.ai_model} · 已记忆 $turns 轮对话，支持追问微调"
+        } else {
+            "点击歌名播放，点击歌手查看TA的热门歌曲"
+        }
+        .Artist => "来自网易云歌手热门歌曲"
+        .Liked => if s.core.remote_liked_total > 0 { "云端「我喜欢的音乐」· 共 ${s.core.remote_liked_total} 首" } else { "本地收藏，自动保存至配置目录" }
+        .Playlist { idx } => {
+            if s.core.remote_playlists.get_view(idx.to_u64()) is .Some(p) {
+                let kind = if p.is_mine { "自建歌单" } else { "收藏歌单" }
+                if !p.creator.is_empty() { "$kind · ${p.creator}" } else { kind }
+            } else {
+                "歌单"
+            }
+        }
+        .LocalPlaylist { .. } => "AI 自定义歌单 · 本地保存"
+        .Settings => "AI 大模型、账号与播放偏好"
+    }
+}
+
+pub fn State.has_more_tracks(s: State) -> bool {
+    match s.core.page {
+        .Liked => s.core.remote_liked_total > 0 && s.core.remote_liked_offset < s.core.remote_liked_total
+        .Playlist { .. } => s.core.active_pl_total > 0 && s.core.active_pl_offset < s.core.active_pl_total
+        _ => false
+    }
+}
+
+pub fn State.page_total_count(s: State) -> u64 {
+    match s.core.page {
+        .Liked => if s.core.remote_liked_total > 0 { s.core.remote_liked_total } else { s.current_tracks().len() }
+        .Playlist { .. } => if s.core.active_pl_total > 0 { s.core.active_pl_total } else { s.current_tracks().len() }
+        _ => s.current_tracks().len()
+    }
+}

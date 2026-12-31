@@ -1,0 +1,212 @@
+namespace core
+
+pub struct PlayState {
+    pub status: PlayStatus = .Stopped
+    pub track: Option<u32> = .None
+    pub pos_ms: u64 = 0
+    pub dur_ms: u64 = 0
+    pub volume: u8 = 80
+    pub muted: bool = false
+    pub load_seq: u64 = 0
+    pub error: str = ""
+}
+
+pub enum Work {
+    LoadStatus,
+    LoadQrKey,
+    PollQr { unikey: str },
+    Logout,
+    LoadDaily,
+    LoadFm,
+    LoadPlaylists,
+    LoadPlaylist { playlist_id: str, limit: u64, offset: u64, filter_unplayable: bool, append: bool },
+    LoadLiked { limit: u64, offset: u64, filter_unplayable: bool, append: bool },
+    Search { query: str },
+    AiSearch { prompt: str, history: Vec<AiTurn>, api_base: str, api_key: str, model: str, create_playlist: bool },
+    TestAi { api_base: str, api_key: str, model: str },
+    LoadArtist { name: str },
+    LoadLyrics { song_id: str },
+    ResolveAndPlay { song_id: str, seq: u64 },
+    Prefetch { song_id: str },
+}
+
+pub struct PaletteItem {
+    pub label: str = ""
+    pub hint: str = ""
+    pub cmd: PaletteCmd = .GoDaily
+}
+
+@derive(Copy, Eq)
+pub enum PaletteCmd {
+    GoDaily,
+    GoFm,
+    GoSearch,
+    GoLiked,
+    TogglePlay,
+    NextTrack,
+    PrevTrack,
+    ToggleShuffle,
+    CycleRepeat,
+    ToggleLyrics,
+    ToggleQueue,
+    RefreshDaily,
+    RefreshFm,
+    RefreshPlaylists,
+    OpenLogin,
+    Logout,
+    ToggleAiMode,
+    OpenAiConfig,
+    SaveAiPlaylist,
+    ClearAiChat,
+}
+
+pub const PLAYLIST_PAGE_SIZE: u64 = 50
+
+pub struct State {
+    pub lib: Library = Library {}
+    pub queue: Queue = Queue {}
+    pub play: PlayState = PlayState {}
+    pub page: Page = .Daily
+    pub drawer: Drawer = .Hidden
+    pub side_compact: bool = false
+    pub side_w: u32 = 232
+
+    pub user: UserProfile = UserProfile {}
+    pub qr: QrLogin = QrLogin {}
+
+    pub daily: Vec<u32> = []
+    pub daily_loading: bool = false
+    pub daily_error: str = ""
+
+    pub fm: Vec<u32> = []
+    pub fm_loading: bool = false
+    pub fm_error: str = ""
+
+    pub remote_playlists: Vec<RemotePlaylist> = []
+    pub playlists_loading: bool = false
+    pub playlists_error: str = ""
+
+    pub remote_liked: Vec<u32> = []
+    pub remote_liked_id: str = ""
+    pub remote_liked_total: u64 = 0
+    pub remote_liked_offset: u64 = 0
+    pub remote_liked_loading: bool = false
+    pub remote_liked_error: str = ""
+
+    pub active_pl_idx: Option<u32> = .None
+    pub active_pl_id: str = ""
+    pub active_pl_name: str = ""
+    pub active_pl_total: u64 = 0
+    pub active_pl_offset: u64 = 0
+    pub active_pl_tracks: Vec<u32> = []
+    pub active_pl_loading: bool = false
+    pub active_pl_error: str = ""
+
+    pub filter_unplayable: bool = true
+
+    pub query: str = ""
+    pub search_results: Vec<u32> = []
+    pub search_loading: bool = false
+    pub search_error: str = ""
+    pub ai_mode: bool = true
+    pub ai_plan_title: str = ""
+    pub ai_plan_desc: str = ""
+    pub ai_api_base: str = "https://api.deepseek.com/v1"
+    pub ai_api_key: str = ""
+    pub ai_model: str = "deepseek-chat"
+    pub ai_modal_open: bool = false
+    pub ai_testing: bool = false
+    pub ai_test_status: str = ""
+    pub ai_config_dirty: bool = false
+    pub ai_history: Vec<AiTurn> = []
+    pub ai_history_dirty: bool = false
+
+    pub artist_name: str = ""
+    pub artist_id: u64 = 0
+    pub artist_results: Vec<u32> = []
+    pub artist_loading: bool = false
+    pub artist_error: str = ""
+
+    pub lyrics: LyricsResult = LyricsResult {}
+    pub lyrics_loading: bool = false
+    pub lyrics_error: str = ""
+
+    pub toast: str = ""
+    pub status_line: str = ""
+    pub palette_open: bool = false
+    pub palette_query: str = ""
+    pub palette_sel: u64 = 0
+
+    pub work: Vec<Work> = []
+    pub audio_cmds: Vec<AudioCmd> = []
+}
+
+pub enum AudioCmd {
+    Play { song_id: str, url: str, seq: u64 },
+    Prepare { song_id: str, url: str, seq: u64 },
+    SetPaused(bool),
+    SeekMs(u64),
+    SetVolume { pct: u8, muted: bool },
+    Stop,
+}
+
+pub fn State.current_track(s: State) -> Option<view Track> {
+    let .Some(idx) = s.play.track else { return .None }
+    s.lib.track(idx)
+}
+
+pub fn State.now_id(s: State) -> str {
+    let .Some(t) = s.current_track() else { return "" }
+    t.id.clone()
+}
+
+pub fn State.current_liked(s: State) -> bool {
+    let .Some(idx) = s.play.track else { return false }
+    s.lib.is_liked(idx)
+}
+
+pub fn State.next_track_id(s: State) -> str {
+    let .Some(idx) = s.queue.next_id() else { return "" }
+    let .Some(t) = s.lib.track(idx) else { return "" }
+    t.id.clone()
+}
+
+pub fn palette_catalog() -> Vec<PaletteItem> {
+    [
+        PaletteItem { label: "每日推荐", hint: "Daily", cmd: .GoDaily },
+        PaletteItem { label: "私人 FM", hint: "FM", cmd: .GoFm },
+        PaletteItem { label: "搜索歌曲", hint: "Search", cmd: .GoSearch },
+        PaletteItem { label: "我喜欢的音乐", hint: "Liked", cmd: .GoLiked },
+        PaletteItem { label: "播放 / 暂停", hint: "Space", cmd: .TogglePlay },
+        PaletteItem { label: "下一首", hint: "N", cmd: .NextTrack },
+        PaletteItem { label: "上一首", hint: "P", cmd: .PrevTrack },
+        PaletteItem { label: "切换随机播放", hint: "Shuffle", cmd: .ToggleShuffle },
+        PaletteItem { label: "切换循环模式", hint: "Repeat", cmd: .CycleRepeat },
+        PaletteItem { label: "歌词面板", hint: "Lyrics", cmd: .ToggleLyrics },
+        PaletteItem { label: "播放队列", hint: "Queue", cmd: .ToggleQueue },
+        PaletteItem { label: "刷新每日推荐", hint: "Reload", cmd: .RefreshDaily },
+        PaletteItem { label: "换一批私人 FM", hint: "FM", cmd: .RefreshFm },
+        PaletteItem { label: "刷新歌单列表", hint: "Playlists", cmd: .RefreshPlaylists },
+        PaletteItem { label: "切换 AI 智能搜索", hint: "AI", cmd: .ToggleAiMode },
+        PaletteItem { label: "AI 大模型设置", hint: "LLM", cmd: .OpenAiConfig },
+        PaletteItem { label: "将当前 AI 结果存为歌单", hint: "Save", cmd: .SaveAiPlaylist },
+        PaletteItem { label: "开启新的 AI 对话", hint: "New Chat", cmd: .ClearAiChat },
+        PaletteItem { label: "扫码登录网易云", hint: "QR Login", cmd: .OpenLogin },
+        PaletteItem { label: "退出当前账号", hint: "Logout", cmd: .Logout },
+    ]
+}
+
+pub fn filter_palette(query: str) -> Vec<PaletteItem> {
+    let all = palette_catalog()
+    let q = std.text.ascii_lower_str(query.trim())
+    if q.is_empty() { return all }
+    let out: Vec<PaletteItem> = []
+    for item in all {
+        let lbl = std.text.ascii_lower_str(item.label)
+        let hnt = std.text.ascii_lower_str(item.hint)
+        if lbl.contains(q) || hnt.contains(q) {
+            out.push(item.clone())
+        }
+    }
+    out
+}

@@ -1,0 +1,66 @@
+namespace gui
+
+pub fn run_smoke(session: api.Session) -> u8 needs { http.Client, api.Crypto, audio.Native, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Fs } {
+    let ok = true
+
+    match try api.fetch_qr_key(session) {
+        .Ok(q) => {
+            let qr = api.render_qr_rgba(q.qr_url, 6, 2)
+            let side = if qr is .Some((_, w, _)) { w } else { 0 }
+            std.sys.Stdio.eprintln("[OK] local weapi qr-key unikey=${q.unikey} qr_side=${side}")
+            match try api.check_qr_login(session, q.unikey) {
+                .Ok(c) => std.sys.Stdio.eprintln("[OK] local weapi qr-check code=${c.code} msg=${c.message}")
+                .Err(e) => { std.sys.Stdio.eprintln("[FAIL] qr-check: ${e.text()}"); ok = false }
+            }
+        }
+        .Err(e) => { std.sys.Stdio.eprintln("[FAIL] qr-key: ${e.text()}"); ok = false }
+    }
+    match try api.fetch_user_status(session) {
+        .Ok(u) => std.sys.Stdio.eprintln("[OK] local weapi status logged_in=${u.logged_in} nickname=${u.nickname} vip=${u.vip_type}")
+        .Err(e) => { std.sys.Stdio.eprintln("[FAIL] status: ${e.text()}"); ok = false }
+    }
+    match try api.search_songs(session, "周杰伦") {
+        .Ok(list) => std.sys.Stdio.eprintln("[OK] local weapi search count=${list.len()}")
+        .Err(e) => { std.sys.Stdio.eprintln("[FAIL] search: ${e.text()}"); ok = false }
+    }
+    match try api.fetch_artist(session, "周杰伦") {
+        .Ok(a) => std.sys.Stdio.eprintln("[OK] local weapi artist=${a.artist} id=${a.artist_id} count=${a.tracks.len()}")
+        .Err(e) => { std.sys.Stdio.eprintln("[FAIL] artist: ${e.text()}"); ok = false }
+    }
+    match try api.fetch_lyrics(session, "428387758") {
+        .Ok(l) => std.sys.Stdio.eprintln("[OK] local weapi lyric lines=${l.lines.len()}")
+        .Err(e) => { std.sys.Stdio.eprintln("[FAIL] lyric: ${e.text()}"); ok = false }
+    }
+    match try api.fetch_direct_url(session, "428387758") {
+        .Ok(url) => {
+            std.sys.Stdio.eprintln("[OK] local weapi direct url len=${url.len()}")
+            let .Some(p) = audio.Player.open(true) else {
+                std.sys.Stdio.eprintln("[FAIL] audio.Player.open(true) failed")
+                return 1
+            }
+            defer audio.Player.close(move p)
+            if !p.load(url, api.USER_AGENT) {
+                std.sys.Stdio.eprintln("[FAIL] audio.load failed")
+                ok = false
+            } else {
+                let waited: u64 = 0
+                while waited < 60 {
+                    let snap = p.snapshot()
+                    if snap.state == .Playing && snap.frames_decoded > 0 && snap.dur_ms > 0 {
+                        std.sys.Stdio.eprintln("[OK] audio stream playing! state=${snap.state} frames=${snap.frames_decoded} pos_ms=${snap.pos_ms} dur_ms=${snap.dur_ms}")
+                        break
+                    }
+                    if snap.state == .Failed {
+                        std.sys.Stdio.eprintln("[FAIL] audio stream failed: ${p.last_error()}")
+                        ok = false
+                        break
+                    }
+                    std.sys.Clock.sleep(std.time.millis(100))
+                    waited += 1
+                }
+            }
+        }
+        .Err(e) => std.sys.Stdio.eprintln("[INFO] direct url (guest): ${e.text()}")
+    }
+    if ok { 0 } else { 1 }
+}

@@ -1,0 +1,233 @@
+namespace lanes
+
+priv fn handle_work(session: api.Session, move w: core.Work, inbox: std.sync.Channel<core.Msg>) needs { http.Client, api.Crypto, std.sys.Random, std.sys.Fs, std.sys.Clock, Front } {
+    match move w {
+        .LoadStatus => {
+            if (try api.fetch_user_status(session)).ok() is .Some(u) {
+                tell(inbox, .StatusLoaded(u))
+            }
+        }
+        .LoadQrKey => {
+            match try api.fetch_qr_key(session) {
+                .Ok(r) => tell(inbox, .QrKeyLoaded { unikey: r.unikey, qr_url: r.qr_url })
+                .Err(e) => tell(inbox, .QrKeyFailed(e.text()))
+            }
+        }
+        .PollQr { unikey } => {
+            if (try api.check_qr_login(session, unikey)).ok() is .Some(r) {
+                let msg = if !r.message.is_empty() {
+                    r.message
+                } else {
+                    match r.code {
+                        800 => "二维码已过期，请点击刷新"
+                        801 => "等待扫码..."
+                        802 => "已扫码，请在手机上确认登录"
+                        803 => "登录成功"
+                        _ => "等待扫码..."
+                    }
+                }
+                tell(inbox, .QrPolled { code: r.code, message: msg })
+            }
+        }
+        .Logout => {
+            api.logout(session)
+            tell(inbox, .LoggedOut)
+        }
+        .LoadDaily => {
+            match try api.fetch_daily(session) {
+                .Ok(tracks) => tell(inbox, .DailyLoaded(tracks))
+                .Err(e) => tell(inbox, .DailyFailed(e.text()))
+            }
+        }
+        .LoadFm => {
+            match try api.fetch_fm(session) {
+                .Ok(tracks) => tell(inbox, .FmLoaded(tracks))
+                .Err(e) => tell(inbox, .FmFailed(e.text()))
+            }
+        }
+        .LoadPlaylists => {
+            match try api.fetch_user_playlists(session) {
+                .Ok(list) => tell(inbox, .PlaylistsLoaded(list))
+                .Err(e) => tell(inbox, .PlaylistsFailed(e.text()))
+            }
+        }
+        .LoadPlaylist { playlist_id, limit, offset, filter_unplayable, append } => {
+            match try api.fetch_playlist_tracks(session, playlist_id, limit, offset, filter_unplayable) {
+                .Ok(page) => tell(inbox, .PlaylistPageLoaded { page, append })
+                .Err(e) => tell(inbox, .PlaylistPageFailed { playlist_id, message: e.text() })
+            }
+        }
+        .LoadLiked { limit, offset, filter_unplayable, append } => {
+            match try api.fetch_liked_tracks(session, limit, offset, filter_unplayable) {
+                .Ok(page) => tell(inbox, .LikedPageLoaded { page, append })
+                .Err(e) => tell(inbox, .LikedPageFailed(e.text()))
+            }
+        }
+        .Search { query } => {
+            match try api.search_songs(session, query) {
+                .Ok(tracks) => tell(inbox, .SearchLoaded { query, tracks })
+                .Err(e) => tell(inbox, .SearchFailed { query, message: e.text() })
+            }
+        }
+        .AiSearch { prompt, history, api_base, api_key, model, create_playlist } => {
+            let cfg = api.AiConfig { api_base: api_base.clone(), api_key, model: model.clone() }
+            let count: u64 = if create_playlist { 15 } else { 12 }
+            let trace: Vec<str> = []
+            let hist_n = history.len()
+            trace.push("▶ 调用大模型: model=$model base=$api_base (上下文 $hist_n 条)")
+            let t0 = std.sys.Clock.now()
+            let api_hist: Vec<api.AiHistoryEntry> = []
+            for h in history {
+                api_hist.push(api.AiHistoryEntry {
+                    role: h.role.clone()
+                    content: h.content.clone()
+                    raw_reply: h.raw_reply.clone()
+                    title: h.title.clone()
+                    description: h.description.clone()
+                    track_count: h.track_count
+                    tracks: h.tracks.clone()
+                    trace: h.trace.clone()
+                })
+            }
+            match try api.generate_ai_plan_with_history(cfg, api_hist, prompt, count) {
+                .Ok(plan) => {
+                    let llm_ms = (std.sys.Clock.now() - t0) / 1_000_000
+                    trace.push("✓ LLM 响应 (${llm_ms} ms): ${plan.endpoint} → 推荐 ${plan.songs.len()} 首")
+                    if !plan.reasoning.is_empty() {
+                        let r_preview = if plan.reasoning.len() > 240 {
+                            let end = plan.reasoning.floor_char_boundary(240)
+                            "${plan.reasoning[0..end]}..."
+                        } else {
+                            plan.reasoning.clone()
+                        }
+                        trace.push("💭 思考: $r_preview")
+                    }
+                    let ids: Vec<u64> = []
+                    let light_tracks: Vec<core.Track> = []
+                    let seen: Map<str, bool> = Map.new()
+                    let last_err = ""
+                    let idx: u64 = 0
+                    for idea in plan.songs {
+                        if idx > 0 {
+                            std.sys.Clock.sleep(std.time.millis(120))
+                        }
+                        idx += 1
+                        let q = if idea.artist.is_empty() { idea.title.clone() } else { "${idea.title} ${idea.artist}" }
+                        let found: Option<core.Track> = .None
+                        match try api.resolve_track_light(q) {
+                            .Ok(opt) => {
+                                found = opt
+                                if found is .Some(hit) {
+                                    trace.push("  GET /api/search/get?s=$q → 命中「${hit.title}」(id=${hit.id})")
+                                } else {
+                                    trace.push("  GET /api/search/get?s=$q → 未命中")
+                                }
+                            }
+                            .Err(e) => {
+                                last_err = e.text()
+                                trace.push("  × GET /api/search/get?s=$q → ${e.text()}")
+                            }
+                        }
+                        if found.is_none() && !idea.artist.is_empty() {
+                            if (try api.resolve_track_light(idea.title)).ok() is .Some(opt2) {
+                                found = opt2
+                                if found is .Some(hit2) {
+                                    trace.push("  ↻ 纯歌名重试?s=${idea.title} → 命中「${hit2.title}」(id=${hit2.id})")
+                                }
+                            }
+                        }
+                        if found is .Some(best) && !seen.contains(best.id) {
+                            seen.insert(best.id.clone(), true)
+                            if (try std.num.parse_u64(best.id)).ok() is .Some(nid) && nid > 0 {
+                                ids.push(nid)
+                            }
+                            light_tracks.push(best)
+                        }
+                    }
+                    let resolved = if !ids.is_empty() {
+                        match try api.fetch_song_details(session, ids) {
+                            .Ok(rich) => {
+                                trace.push("✓ POST /weapi/v3/song/detail (${ids.len()} 首) → 补全封面与专辑")
+                                rich
+                            }
+                            .Err(e) => {
+                                trace.push("× POST /weapi/v3/song/detail → ${e.text()} (保留基础结果)")
+                                light_tracks.clone()
+                            }
+                        }
+                    } else {
+                        []
+                    }
+                    if resolved.is_empty() {
+                        let detail = if !last_err.is_empty() {
+                            "网易云搜索失败：$last_err"
+                        } else {
+                            "AI 推荐的歌曲在网易云未匹配到结果"
+                        }
+                        tell(inbox, .AiSearchFailed { prompt, message: detail, trace })
+                    } else {
+                        tell(inbox, .AiSearchLoaded {
+                            prompt
+                            title: plan.title
+                            description: plan.description
+                            raw_reply: plan.raw_content
+                            tracks: resolved
+                            trace
+                            create_playlist
+                        })
+                    }
+                }
+                .Err(e) => {
+                    trace.push("× LLM 请求失败: ${e.text()}")
+                    tell(inbox, .AiSearchFailed { prompt, message: e.text(), trace })
+                }
+            }
+        }
+        .TestAi { api_base, api_key, model } => {
+            let cfg = api.AiConfig { api_base, api_key, model }
+            match try api.test_ai_connection(cfg) {
+                .Ok(reply) => tell(inbox, .AiTestDone { ok: true, message: reply.trim() })
+                .Err(e) => tell(inbox, .AiTestDone { ok: false, message: e.text() })
+            }
+        }
+        .LoadArtist { name } => {
+            match try api.fetch_artist(session, name) {
+                .Ok(page) => tell(inbox, .ArtistLoaded { name, artist_id: page.artist_id, tracks: page.tracks })
+                .Err(e) => tell(inbox, .ArtistFailed { name, message: e.text() })
+            }
+        }
+        .LoadLyrics { song_id } => {
+            match try api.fetch_lyrics(session, song_id) {
+                .Ok(res) => tell(inbox, .LyricsLoaded(res))
+                .Err(e) => tell(inbox, .LyricsFailed { song_id, message: e.text() })
+            }
+        }
+        .ResolveAndPlay { song_id, seq } => {
+            match try api.fetch_direct_url(session, song_id) {
+                .Ok(direct) => tell(inbox, .StreamResolved {
+                    song_id
+                    seq
+                    stream: core.StreamInfo { url: direct, user_agent: api.USER_AGENT }
+                })
+                .Err(e) => tell(inbox, .StreamFailed { song_id, seq, message: e.text() })
+            }
+        }
+        .Prefetch { song_id } => {
+            if (try api.fetch_direct_url(session, song_id)).ok() is .Some(url) {
+                tell(inbox, .PrefetchReady {
+                    song_id
+                    stream: core.StreamInfo { url, user_agent: api.USER_AGENT }
+                })
+            }
+        }
+    }
+}
+
+pub fn run_channel_worker(session: api.Session, ch: std.sync.Channel<core.Work>, inbox: std.sync.Channel<core.Msg>) needs { http.Client, api.Crypto, std.sys.Random, std.sys.Fs, std.sys.Clock, Front } {
+    while true {
+        match try ch.recv() {
+            .Ok(w) => handle_work(session, move w, inbox)
+            .Err(_) => break
+        }
+    }
+}

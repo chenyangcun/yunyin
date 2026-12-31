@@ -1,0 +1,404 @@
+namespace api
+
+pub const BASE_URL: str = "https://music.163.com"
+
+pub fn normalize_url(raw: str) -> str {
+    if raw.starts_with("http://") {
+        return "https://${raw[7..raw.len()]}"
+    }
+    raw.clone()
+}
+
+priv fn sized_cover(raw: str) -> str {
+    let u = normalize_url(raw)
+    if u.is_empty() { return "" }
+    if (try u.find("?")).ok() is .Some(_) { u } else { "$u?param=300y300" }
+}
+
+pub struct ArtistPage {
+    pub artist: str = ""
+    pub artist_id: u64 = 0
+    pub tracks: Vec<core.Track> = []
+}
+
+pub struct QrKeyResp {
+    pub unikey: str = ""
+    pub qr_url: str = ""
+}
+
+pub struct QrCheckResp {
+    pub code: i64 = 0
+    pub message: str = ""
+    pub cookie: str = ""
+}
+
+pub struct ArtistRef {
+    pub id: u64 = 0
+    pub name: str = ""
+}
+
+pub fn parse_account_status(raw: [u8]) -> core.UserProfile {
+    let cur = std.json.Cursor.new(raw)
+    let code = (try cur.i64_or("code", 0)).ok() ?? 0
+    if code != 200 { return core.UserProfile { logged_in: false } }
+    let prof_opt = (try cur.opt_field("profile")).ok() ?? .None
+    let .Some(p) = prof_opt else { return core.UserProfile { logged_in: false } }
+    let uid = (try p.u64_or("userId", 0)).ok() ?? 0
+    if uid == 0 { return core.UserProfile { logged_in: false } }
+    core.UserProfile {
+        logged_in: true
+        user_id: uid
+        nickname: (try p.str_or("nickname", "")).ok() ?? ""
+        avatar_url: normalize_url((try p.str_or("avatarUrl", "")).ok() ?? "")
+        vip_type: (try p.u64_or("vipType", 0)).ok() ?? 0
+        signature: (try p.str_or("signature", "")).ok() ?? ""
+    }
+}
+
+pub fn parse_qr_unikey(raw: [u8]) -> QrKeyResp fails { Error } {
+    let cur = std.json.Cursor.new(raw)
+    let code = (try cur.i64_or("code", 0)).ok() ?? 0
+    if code != 200 {
+        fail .Remote { detail: "获取二维码 Key 失败 (code=$code)" }
+    }
+    let unikey = (try cur.str_or("unikey", "")).ok() ?? ""
+    if unikey.is_empty() {
+        fail .Parse { detail: "missing unikey" }
+    }
+    QrKeyResp { unikey: unikey.clone(), qr_url: "https://music.163.com/login?codekey=$unikey" }
+}
+
+pub fn parse_qr_check(raw: [u8]) -> QrCheckResp {
+    let cur = std.json.Cursor.new(raw)
+    let code = (try cur.i64_or("code", 0)).ok() ?? 0
+    let message = (try cur.str_or("message", "")).ok() ?? ""
+    let cookie = (try cur.str_or("cookie", "")).ok() ?? ""
+    QrCheckResp { code, message, cookie }
+}
+
+priv fn join_artists(item: std.json.Cursor, key: str) -> str {
+    let .Some(arr) = ((try item.opt_field(key)).ok() ?? .None) else { return "" }
+    let c = arr
+    let names: Vec<str> = []
+    while true {
+        let next = (try c.next_elem()).ok() ?? .None
+        let .Some(a) = next else { break }
+        let name = (try a.str_or("name", "")).ok() ?? ""
+        if !name.is_empty() { names.push(name) }
+    }
+    if names.is_empty() { "" } else { std.text.join(names, ", ") }
+}
+
+priv fn first_artist(item: std.json.Cursor, key: str) -> str {
+    let .Some(arr) = ((try item.opt_field(key)).ok() ?? .None) else { return "" }
+    let c = arr
+    let next = (try c.next_elem()).ok() ?? .None
+    let .Some(a) = next else { return "" }
+    (try a.str_or("name", "")).ok() ?? ""
+}
+
+// Parses a NetEase song object from either `ar`/`al`/`dt` (cloudsearch, song/detail, artist/songs)
+// or `artists`/`album`/`duration` (daily recommend, radio/get).
+priv fn parse_ncm_song(item: std.json.Cursor) -> Option<core.Track> {
+    let id_num = (try item.u64_or("id", 0)).ok() ?? 0
+    if id_num == 0 { return .None }
+    let id = "$id_num"
+    let title = (try item.str_or("name", "")).ok() ?? ""
+    if title.is_empty() { return .None }
+
+    let artist = join_artists(item, "ar")
+    if artist.is_empty() { artist = first_artist(item, "artists") }
+    if artist.is_empty() { artist = "未知" }
+
+    let album_name = ""
+    let pic_url = ""
+    if ((try item.opt_field("al")).ok() ?? .None) is .Some(alb) {
+        album_name = (try alb.str_or("name", "")).ok() ?? ""
+        pic_url = sized_cover((try alb.str_or("picUrl", "")).ok() ?? "")
+    } else if ((try item.opt_field("album")).ok() ?? .None) is .Some(alb) {
+        album_name = (try alb.str_or("name", "")).ok() ?? ""
+        let raw_pic = (try alb.str_or("picUrl", "")).ok() ?? ""
+        if raw_pic.is_empty() { raw_pic = (try alb.str_or("blurPicUrl", "")).ok() ?? "" }
+        pic_url = sized_cover(raw_pic)
+    }
+
+    let dur = (try item.u64_or("dt", 0)).ok() ?? 0
+    if dur == 0 { dur = (try item.u64_or("duration", 0)).ok() ?? 0 }
+
+    .Some(core.Track {
+        id
+        title
+        artist
+        album: album_name
+        duration_ms: dur
+        cover_url: pic_url
+        stream_url: ""
+        playable: true
+    })
+}
+
+priv fn parse_song_array(arr: std.json.Cursor) -> Vec<core.Track> {
+    let c = arr
+    let out: Vec<core.Track> = []
+    while true {
+        let next = (try c.next_elem()).ok() ?? .None
+        let .Some(item) = next else { break }
+        if parse_ncm_song(item) is .Some(t) { out.push(t) }
+    }
+    out
+}
+
+pub fn parse_daily_recommend(raw: [u8]) -> Vec<core.Track> fails { Error } {
+    let cur = std.json.Cursor.new(raw)
+    let code = (try cur.i64_or("code", 0)).ok() ?? 0
+    if code == 301 {
+        fail .Remote { detail: "请先扫码登录网易云账号" }
+    }
+    if code != 200 {
+        let msg = (try cur.str_or("message", "获取每日推荐失败 (code=$code)")).ok() ?? "获取每日推荐失败"
+        fail .Remote { detail: msg }
+    }
+    if ((try cur.opt_field("recommend")).ok() ?? .None) is .Some(arr) {
+        return parse_song_array(arr)
+    }
+    if ((try cur.opt_field("data")).ok() ?? .None) is .Some(data) {
+        if ((try data.opt_field("dailySongs")).ok() ?? .None) is .Some(arr) {
+            return parse_song_array(arr)
+        }
+    }
+    []
+}
+
+pub fn parse_fm_data(raw: [u8]) -> Vec<core.Track> fails { Error } {
+    let cur = std.json.Cursor.new(raw)
+    let code = (try cur.i64_or("code", 0)).ok() ?? 0
+    if code == 301 {
+        fail .Remote { detail: "请先扫码登录网易云账号" }
+    }
+    if code != 200 {
+        let msg = (try cur.str_or("message", "获取私人 FM 失败 (code=$code)")).ok() ?? "获取私人 FM 失败"
+        fail .Remote { detail: msg }
+    }
+    if ((try cur.opt_field("data")).ok() ?? .None) is .Some(arr) {
+        return parse_song_array(arr)
+    }
+    []
+}
+
+pub fn parse_search_songs(raw: [u8]) -> Vec<core.Track> fails { Error } {
+    let cur = std.json.Cursor.new(raw)
+    let code = (try cur.i64_or("code", 0)).ok() ?? 0
+    if code != 200 {
+        let msg = (try cur.str_or("message", "搜索失败 (code=$code)")).ok() ?? "搜索失败"
+        fail .Remote { detail: msg }
+    }
+    let .Some(res) = ((try cur.opt_field("result")).ok() ?? .None) else { return [] }
+    let .Some(arr) = ((try res.opt_field("songs")).ok() ?? .None) else { return [] }
+    parse_song_array(arr)
+}
+
+pub fn parse_search_first_artist(raw: [u8]) -> Option<ArtistRef> {
+    let cur = std.json.Cursor.new(raw)
+    let .Some(res) = ((try cur.opt_field("result")).ok() ?? .None) else { return .None }
+    let .Some(arr) = ((try res.opt_field("artists")).ok() ?? .None) else { return .None }
+    let c = arr
+    let next = (try c.next_elem()).ok() ?? .None
+    let .Some(a) = next else { return .None }
+    let id = (try a.u64_or("id", 0)).ok() ?? 0
+    let name = (try a.str_or("name", "")).ok() ?? ""
+    if id == 0 { .None } else { .Some(ArtistRef { id, name }) }
+}
+
+pub fn parse_artist_tracks(raw: [u8], artist_id: u64, artist_name: str) -> ArtistPage fails { Error } {
+    let cur = std.json.Cursor.new(raw)
+    let code = (try cur.i64_or("code", 0)).ok() ?? 0
+    if code != 200 {
+        fail .Remote { detail: "获取歌手歌曲失败 (code=$code)" }
+    }
+    let songs = if ((try cur.opt_field("songs")).ok() ?? .None) is .Some(arr) {
+        parse_song_array(arr)
+    } else {
+        []
+    }
+    ArtistPage { artist: artist_name.clone(), artist_id, tracks: songs }
+}
+
+pub fn parse_user_playlists(raw: [u8], uid: u64) -> Vec<core.RemotePlaylist> fails { Error } {
+    let cur = std.json.Cursor.new(raw)
+    let code = (try cur.i64_or("code", 0)).ok() ?? 0
+    if code != 200 {
+        let msg = (try cur.str_or("message", "获取歌单失败 (code=$code)")).ok() ?? "获取歌单失败"
+        fail .Remote { detail: msg }
+    }
+    let .Some(arr) = ((try cur.opt_field("playlist")).ok() ?? .None) else { return [] }
+    let c = arr
+    let out: Vec<core.RemotePlaylist> = []
+    while true {
+        let next = (try c.next_elem()).ok() ?? .None
+        let .Some(item) = next else { break }
+        let id_num = (try item.u64_or("id", 0)).ok() ?? 0
+        if id_num == 0 { continue }
+        let owner_id = (try item.u64_or("userId", 0)).ok() ?? 0
+        let creator = ""
+        if ((try item.opt_field("creator")).ok() ?? .None) is .Some(cr) {
+            creator = (try cr.str_or("nickname", "")).ok() ?? ""
+        }
+        out.push(core.RemotePlaylist {
+            id: "$id_num"
+            name: (try item.str_or("name", "")).ok() ?? ""
+            track_count: (try item.u64_or("trackCount", 0)).ok() ?? 0
+            is_mine: uid > 0 && owner_id == uid
+            creator
+            special_type: (try item.u64_or("specialType", 0)).ok() ?? 0
+            cover_url: sized_cover((try item.str_or("coverImgUrl", "")).ok() ?? "")
+        })
+    }
+    out
+}
+
+pub struct PlaylistMeta {
+    pub id: str = ""
+    pub name: str = ""
+    pub track_ids: Vec<u64> = []
+}
+
+pub fn parse_playlist_detail_ids(raw: [u8]) -> PlaylistMeta fails { Error } {
+    let cur = std.json.Cursor.new(raw)
+    let code = (try cur.i64_or("code", 0)).ok() ?? 0
+    if code != 200 {
+        let msg = (try cur.str_or("message", "获取歌单详情失败 (code=$code)")).ok() ?? "获取歌单详情失败"
+        fail .Remote { detail: msg }
+    }
+    let .Some(pl) = ((try cur.opt_field("playlist")).ok() ?? .None) else {
+        fail .Parse { detail: "missing playlist object" }
+    }
+    let id_num = (try pl.u64_or("id", 0)).ok() ?? 0
+    let name = (try pl.str_or("name", "")).ok() ?? ""
+    let ids: Vec<u64> = []
+    if ((try pl.opt_field("trackIds")).ok() ?? .None) is .Some(arr) {
+        let c = arr
+        while true {
+            let next = (try c.next_elem()).ok() ?? .None
+            let .Some(t) = next else { break }
+            let tid = (try t.u64_or("id", 0)).ok() ?? 0
+            if tid > 0 { ids.push(tid) }
+        }
+    }
+    if ids.is_empty() {
+        if ((try pl.opt_field("tracks")).ok() ?? .None) is .Some(arr) {
+            let c = arr
+            while true {
+                let next = (try c.next_elem()).ok() ?? .None
+                let .Some(t) = next else { break }
+                let tid = (try t.u64_or("id", 0)).ok() ?? 0
+                if tid > 0 { ids.push(tid) }
+            }
+        }
+    }
+    PlaylistMeta { id: if id_num > 0 { "$id_num" } else { "" }, name, track_ids: ids }
+}
+
+pub fn parse_song_details(raw: [u8]) -> Vec<core.Track> {
+    let cur = std.json.Cursor.new(raw)
+    let .Some(arr) = ((try cur.opt_field("songs")).ok() ?? .None) else { return [] }
+    parse_song_array(arr)
+}
+
+pub fn parse_audio_urls(raw: [u8]) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    let cur = std.json.Cursor.new(raw)
+    let .Some(arr) = ((try cur.opt_field("data")).ok() ?? .None) else { return out }
+    let c = arr
+    while true {
+        let next = (try c.next_elem()).ok() ?? .None
+        let .Some(item) = next else { break }
+        let id = (try item.u64_or("id", 0)).ok() ?? 0
+        let url = (try item.str_or("url", "")).ok() ?? ""
+        if id > 0 && !url.is_empty() {
+            out.insert("$id", normalize_url(url))
+        }
+    }
+    out
+}
+
+pub fn parse_lrc_time_ms(tag: str) -> Option<u64> {
+    let .Some(colon) = (try tag.find(":")).ok() else { return .None }
+    let mins = (try std.num.parse_u64(tag[0..colon].trim())).ok() ?? return .None
+    let rest = tag[(colon + 1)..tag.len()].trim()
+    let secs: u64 = 0
+    let ms: u64 = 0
+    if (try rest.find(".")).ok() is .Some(dot) {
+        secs = (try std.num.parse_u64(rest[0..dot])).ok() ?? return .None
+        let frac = rest[(dot + 1)..rest.len()]
+        let fval = (try std.num.parse_u64(frac)).ok() ?? 0
+        if frac.len() == 1 { ms = fval * 100 }
+        else if frac.len() == 2 { ms = fval * 10 }
+        else if frac.len() == 3 { ms = fval }
+        else if frac.len() > 3 {
+            ms = (try std.num.parse_u64(frac[0..3])).ok() ?? 0
+        }
+    } else {
+        secs = (try std.num.parse_u64(rest)).ok() ?? return .None
+    }
+    .Some(mins * 60_000 + secs * 1_000 + ms)
+}
+
+pub fn parse_lrc_map(lrc: str) -> Vec<(u64, str)> {
+    let out: Vec<(u64, str)> = []
+    for line in lrc.lines() {
+        let s = line.trim()
+        if !s.starts_with("[") { continue }
+        let .Some(close) = (try s.find("]")).ok() else { continue }
+        let tag = s[1..close]
+        let .Some(ms) = parse_lrc_time_ms(tag) else { continue }
+        let text = s[(close + 1)..s.len()].trim()
+        if !text.is_empty() {
+            out.push((ms, text))
+        }
+    }
+    out
+}
+
+priv fn find_nearest_lrc(entries: Vec<(u64, str)>, at_ms: u64) -> str {
+    for (ms, txt) in entries {
+        let diff = if ms >= at_ms { ms - at_ms } else { at_ms - ms }
+        if diff <= 300 { return txt.clone() }
+    }
+    ""
+}
+
+pub fn parse_lyrics_ncm(raw: [u8], fallback_id: str) -> core.LyricsResult {
+    let cur = std.json.Cursor.new(raw)
+    let lyric = ""
+    let translation = ""
+    let roman = ""
+    if ((try cur.opt_field("lrc")).ok() ?? .None) is .Some(l) {
+        lyric = ((try l.str_or("lyric", "")).ok() ?? "").trim()
+    }
+    if ((try cur.opt_field("tlyric")).ok() ?? .None) is .Some(t) {
+        translation = ((try t.str_or("lyric", "")).ok() ?? "").trim()
+    }
+    if ((try cur.opt_field("romalrc")).ok() ?? .None) is .Some(r) {
+        roman = ((try r.str_or("lyric", "")).ok() ?? "").trim()
+    }
+    let pure_music = !lyric.is_empty() && lyric.len() < 160 && lyric.contains("纯音乐")
+    let trans_entries = if translation.is_empty() { [] } else { parse_lrc_map(translation) }
+    let roman_entries = if roman.is_empty() { [] } else { parse_lrc_map(roman) }
+    let lines: Vec<core.LyricLine> = []
+    if !lyric.is_empty() {
+        let parsed = parse_lrc_map(lyric)
+        for (at_ms, text) in parsed {
+            let trans = if trans_entries.is_empty() { "" } else { find_nearest_lrc(trans_entries, at_ms) }
+            let rom = if roman_entries.is_empty() { "" } else { find_nearest_lrc(roman_entries, at_ms) }
+            lines.push(core.LyricLine { at_ms, text: text.clone(), trans, roman: rom })
+        }
+    }
+    core.LyricsResult {
+        song_id: fallback_id.clone()
+        text: lyric
+        translation
+        roman
+        pure_music
+        lines
+    }
+}

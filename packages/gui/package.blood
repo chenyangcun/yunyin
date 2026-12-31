@@ -1,0 +1,29 @@
+Package {
+    name: "gui"
+    version: "0.1.0"
+    entry: "gui.main"
+    ffi: Ffi {
+        symbols: ["bym_glass_*", "bym_now_*"]
+        linux: Link { c_sources: ["c/glass_linux.c", "c/title_bar_linux.c", "c/now_playing_linux.c"], include_dirs: ["c"], libs: ["wayland-client", "xcb"] }
+        macos: Link {
+            c_sources: ["c/glass_macos.m", "c/now_playing_macos.m"]
+            include_dirs: ["c"]
+            c_flags: ["-fobjc-arc", "-O2", "-Wall", "-Wextra"]
+            frameworks: ["Cocoa", "MediaPlayer", "QuartzCore"]
+        }
+    }
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood }
+        Dep { name: "motion", source: .Blood }
+        Dep { name: "image", source: .Blood }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "tls.awslc", source: .Blood, caps: [.Fs, .Random], allow_ffi: true }
+        Dep { name: "core" }
+        Dep { name: "lanes", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "api", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "audio", allow_ffi: true }
+    ]
+}

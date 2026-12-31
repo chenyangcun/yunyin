@@ -1,0 +1,16 @@
+namespace api
+
+@derive(Eq, Show)
+pub enum Error {
+    Http { detail: str },
+    Parse { detail: str },
+    Remote { detail: str },
+}
+
+pub fn Error.text(e: Error) -> str {
+    match e {
+        .Http { detail } => "网络错误：$detail"
+        .Parse { detail } => "解析错误：$detail"
+        .Remote { detail } => detail.clone()
+    }
+}

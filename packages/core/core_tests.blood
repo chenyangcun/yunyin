@@ -1,0 +1,41 @@
+namespace core
+
+test "format_clock formats mm:ss" {
+    assert(format_clock(0) == "0:00")
+    assert(format_clock(9_000) == "0:09")
+    assert(format_clock(65_000) == "1:05")
+    assert(format_clock(238_698) == "3:58")
+}
+
+test "extract_song_id handles stream and cover urls" {
+    assert(extract_song_id("http://music.cyc.com/api/music/stream/428387758.mp3") == "428387758")
+    assert(extract_song_id("https://music.cyc.com/api/music/cover/3447454855.jpg?x=1") == "3447454855")
+    assert(extract_song_id("https://example.com/other.mp3") == "")
+}
+
+test "queue advance shuffle and repeat" {
+    let q = Queue {}
+    q.start([10, 20, 30], 0)
+    assert(q.current() == .Some(10))
+    assert(q.advance(false) == .Some(20))
+    assert(q.advance(false) == .Some(30))
+    assert(q.advance(false) == .None)
+    q.repeat = .All
+    assert(q.advance(false) == .Some(10))
+    q.repeat = .One
+    assert(q.advance(false) == .Some(10))
+    assert(q.advance(true) == .Some(20))
+}
+
+test "library interns tracks and toggles likes" {
+    let lib = Library {}
+    let a = lib.intern(Track { id: "1", title: "牵丝戏", artist: "Aki阿杰" })
+    let b = lib.intern(Track { id: "1", title: "牵丝戏", artist: "Aki阿杰", duration_ms: 240_000 })
+    assert(a == b)
+    assert(lib.tracks.len() == 1)
+    assert(lib.tracks[0].duration_ms == 240_000)
+    assert(lib.toggle_like(a))
+    assert(lib.is_liked(a))
+    assert(!lib.toggle_like(a))
+    assert(!lib.is_liked(a))
+}

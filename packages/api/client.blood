@@ -1,0 +1,380 @@
+namespace api
+
+pub const USER_AGENT: str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+@derive(std.Json)
+priv struct EmptyReq {}
+
+@derive(std.Json)
+priv struct QrKeyReq {
+    r#type: u64 = 1
+}
+
+@derive(std.Json)
+priv struct QrCheckReq {
+    r#type: u64 = 1
+    key: str
+}
+
+@derive(std.Json)
+priv struct DailyReq {
+    limit: u64 = 30
+    offset: u64 = 0
+    total: bool = true
+}
+
+@derive(std.Json)
+priv struct FmReq {
+    mode: str = "FAMILIAR"
+}
+
+@derive(std.Json)
+priv struct SearchReq {
+    s: str
+    r#type: u64 = 1
+    limit: u64 = 30
+    offset: u64 = 0
+    total: bool = true
+}
+
+@derive(std.Json)
+priv struct ArtistSongsReq {
+    id: u64
+    offset: u64 = 0
+    total: bool = false
+    limit: u64 = 30
+    order: str = "hot"
+}
+
+@derive(std.Json)
+priv struct UserPlaylistsReq {
+    uid: u64
+    limit: u64 = 100
+    offset: u64 = 0
+    includeVideo: bool = true
+}
+
+@derive(std.Json)
+priv struct PlaylistDetailReq {
+    id: u64
+    n: u64 = 1000
+    s: u64 = 8
+}
+
+@derive(std.Json)
+priv struct SongDetailReq {
+    c: str
+    ids: str
+}
+
+@derive(std.Json)
+priv struct AudioUrlReq {
+    ids: Vec<u64>
+    br: u64 = 320000
+}
+
+@derive(std.Json)
+priv struct LyricReq {
+    id: u64
+    lv: i64 = -1
+    tv: i64 = -1
+    rv: i64 = -1
+}
+
+pub struct WeapiResp {
+    pub body: Vec<u8>
+    pub set_cookies: Vec<str>
+}
+
+pub fn weapi_post(session: Session, path: str, json_body: str) -> WeapiResp needs { http.Client, Crypto, std.sys.Random } fails { Error } {
+    let form = encrypt_weapi_form(json_body)?
+    let csrf = session.csrf()
+    let url = if csrf.is_empty() { "$BASE_URL$path" } else { "$BASE_URL$path?csrf_token=$csrf" }
+    let cookie = session.cookie_header()
+    let req = try {
+        http.ClientRequest.post(url)
+            .with_header("User-Agent", USER_AGENT)?
+            .with_header("Referer", "https://music.163.com/")?
+            .with_header("Origin", "https://music.163.com")?
+            .with_header("Content-Type", "application/x-www-form-urlencoded")?
+            .with_header("Cookie", cookie)?
+            .with_bytes_body(std.bytes.of_str(form))
+            .with_timeout(http.ClientTimeout { total_ms: 15_000 })
+            .with_max_response_bytes(4 * 1024 * 1024)
+    } catch {
+        _ => fail .Http { detail: "请求头无效" }
+    }
+    let resp = match try { http.Client.execute(req)?.filter_status_ok()? } {
+        .Ok(r) => r
+        .Err(e) => fail .Http { detail: std.text.show(e) }
+    }
+    let sc = resp.headers.get_all("set-cookie")
+    WeapiResp { body: resp.body, set_cookies: sc }
+}
+
+pub fn fetch_user_status(session: Session) -> core.UserProfile needs { http.Client, Crypto, std.sys.Random } fails { Error } {
+    let r = weapi_post(session, "/weapi/w/nuser/account/get", std.json.encode(EmptyReq {}))?
+    let profile = parse_account_status(r.body.view_of())
+    if profile.logged_in && profile.user_id > 0 {
+        session.set_uid(profile.user_id)
+    }
+    profile
+}
+
+pub fn fetch_qr_key(session: Session) -> QrKeyResp needs { http.Client, Crypto, std.sys.Random } fails { Error } {
+    let r = weapi_post(session, "/weapi/login/qrcode/unikey", std.json.encode(QrKeyReq {}))?
+    parse_qr_unikey(r.body.view_of())?
+}
+
+pub fn check_qr_login(session: Session, unikey: str) -> QrCheckResp needs { http.Client, Crypto, std.sys.Random, std.sys.Fs } fails { Error } {
+    let r = weapi_post(session, "/weapi/login/qrcode/client/login", std.json.encode(QrCheckReq { key: unikey.clone() }))?
+    let parsed = parse_qr_check(r.body.view_of())
+    if parsed.code == 803 {
+        session.absorb_set_cookies(r.set_cookies)
+        if !parsed.cookie.is_empty() {
+            session.absorb_cookie_blob(parsed.cookie)
+        }
+        session.save()
+    }
+    parsed
+}
+
+pub fn logout(session: Session) needs { std.sys.Fs } {
+    session.clear()
+}
+
+pub fn fetch_daily(session: Session) -> Vec<core.Track> needs { http.Client, Crypto, std.sys.Random } fails { Error } {
+    let r = weapi_post(session, "/weapi/v1/discovery/recommend/songs", std.json.encode(DailyReq {}))?
+    parse_daily_recommend(r.body.view_of())?
+}
+
+pub fn fetch_fm(session: Session) -> Vec<core.Track> needs { http.Client, Crypto, std.sys.Random } fails { Error } {
+    let out: Vec<core.Track> = []
+    let seen: Map<str, bool> = Map.new()
+    for _ in 0u64..4 {
+        let r = weapi_post(session, "/weapi/v1/radio/get", std.json.encode(FmReq {}))?
+        let batch = parse_fm_data(r.body.view_of())?
+        if batch.is_empty() { break }
+        for t in batch {
+            if !seen.contains(t.id) {
+                seen.insert(t.id.clone(), true)
+                out.push(t.clone())
+            }
+            if out.len() >= 10 { return out }
+        }
+    }
+    out
+}
+
+pub fn fetch_song_details(session: Session, ids: Vec<u64>) -> Vec<core.Track> needs { http.Client, Crypto, std.sys.Random } fails { Error } {
+    if ids.is_empty() { return [] }
+    let sdr = weapi_post(session, "/weapi/v3/song/detail", std.json.encode(SongDetailReq {
+        c: ids_to_c_param(ids)
+        ids: ids_to_json_array(ids)
+    }))?
+    parse_song_details(sdr.body.view_of())
+}
+
+priv fn search_songs_public(query: str, limit: u64) -> Vec<core.Track> needs { http.Client } fails { Error } {
+    let lim = std.num.clamp(limit, 1, 30)
+    let url = ""
+    std.url.push_with_query(mut url, "$BASE_URL/api/search/get", "s", query)
+    url.push("&type=1&limit=$lim")
+    let req = try {
+        http.ClientRequest.get(url)
+            .with_header("User-Agent", USER_AGENT)?
+            .with_header("Referer", "https://music.163.com/")?
+            .with_timeout(http.ClientTimeout { total_ms: 12_000 })
+            .with_max_response_bytes(1024 * 1024)
+    } catch {
+        _ => fail .Http { detail: "请求头无效" }
+    }
+    let resp = match try { http.Client.execute(req)?.filter_status_ok()? } {
+        .Ok(r) => r
+        .Err(e) => fail .Http { detail: std.text.show(e) }
+    }
+    parse_search_songs(resp.body.view_of())?
+}
+
+pub fn search_songs(session: Session, query: str) -> Vec<core.Track> needs { http.Client, Crypto, std.sys.Random } fails { Error } {
+    match try weapi_post(session, "/weapi/search/get/web", std.json.encode(SearchReq { s: query.clone(), r#type: 1, limit: 30 })) {
+        .Ok(r) => {
+            if (try parse_search_songs(r.body.view_of())).ok() is .Some(songs) && !songs.is_empty() {
+                return songs
+            }
+        }
+        .Err(_) => {}
+    }
+    // Fallback to lightweight public GET search when weapi hits 405 rate limit
+    let hits = search_songs_public(query, 30)?
+    let ids: Vec<u64> = []
+    for t in hits {
+        if (try std.num.parse_u64(t.id)).ok() is .Some(id) && id > 0 {
+            ids.push(id)
+        }
+    }
+    if ids.is_empty() { return hits }
+    if (try fetch_song_details(session, ids)).ok() is .Some(rich) && !rich.is_empty() {
+        return rich
+    }
+    hits
+}
+
+// Fast single-song lookup for AI track matching: avoids triggering weapi 405 bursts.
+pub fn resolve_track_light(query: str) -> Option<core.Track> needs { http.Client } fails { Error } {
+    let hits = search_songs_public(query, 3)?
+    if hits.is_empty() { .None } else { .Some(hits[0].clone()) }
+}
+
+priv fn find_artist_public(name: str) -> Option<ArtistRef> needs { http.Client } fails { Error } {
+    let url = ""
+    std.url.push_with_query(mut url, "$BASE_URL/api/search/get", "s", name)
+    url.push("&type=100&limit=5")
+    let req = try {
+        http.ClientRequest.get(url)
+            .with_header("User-Agent", USER_AGENT)?
+            .with_header("Referer", "https://music.163.com/")?
+            .with_timeout(http.ClientTimeout { total_ms: 12_000 })
+            .with_max_response_bytes(512 * 1024)
+    } catch {
+        _ => fail .Http { detail: "请求头无效" }
+    }
+    let resp = match try { http.Client.execute(req)?.filter_status_ok()? } {
+        .Ok(r) => r
+        .Err(e) => fail .Http { detail: std.text.show(e) }
+    }
+    parse_search_first_artist(resp.body.view_of())
+}
+
+pub fn fetch_artist(session: Session, name: str) -> ArtistPage needs { http.Client, Crypto, std.sys.Random } fails { Error } {
+    let found: Option<ArtistRef> = .None
+    if (try weapi_post(session, "/weapi/search/get/web", std.json.encode(SearchReq { s: name.clone(), r#type: 100, limit: 5 }))).ok() is .Some(sr) {
+        found = parse_search_first_artist(sr.body.view_of())
+    }
+    if found.is_none() {
+        found = (try find_artist_public(name)).ok() ?? .None
+    }
+    let .Some(artist) = found else {
+        fail .Remote { detail: "没找到歌手：$name" }
+    }
+    let tr = weapi_post(session, "/weapi/v1/artist/songs", std.json.encode(ArtistSongsReq { id: artist.id }))?
+    parse_artist_tracks(tr.body.view_of(), artist.id, artist.name)?
+}
+
+pub fn fetch_user_playlists(session: Session) -> Vec<core.RemotePlaylist> needs { http.Client, Crypto, std.sys.Random } fails { Error } {
+    let uid = session.uid()
+    if uid == 0 {
+        let st = fetch_user_status(session)?
+        if !st.logged_in || st.user_id == 0 {
+            fail .Remote { detail: "未登录，请先扫码登录网易云账号" }
+        }
+        uid = st.user_id
+    }
+    let r = weapi_post(session, "/weapi/user/playlist", std.json.encode(UserPlaylistsReq { uid }))?
+    parse_user_playlists(r.body.view_of(), uid)?
+}
+
+priv fn ids_to_json_array(ids: Vec<u64>) -> str {
+    let parts: Vec<str> = []
+    for id in ids { parts.push("$id") }
+    "[${std.text.join(parts, ",")}]"
+}
+
+priv fn ids_to_c_param(ids: Vec<u64>) -> str {
+    let parts: Vec<str> = []
+    for id in ids { parts.push("{\"id\":$id}") }
+    "[${std.text.join(parts, ",")}]"
+}
+
+pub fn fetch_playlist_tracks(session: Session, playlist_id: str, limit: u64, offset: u64, filter_unplayable: bool) -> core.PlaylistTracksPage needs { http.Client, Crypto, std.sys.Random } fails { Error } {
+    let pid = (try std.num.parse_u64(playlist_id)).ok() ?? fail .Parse { detail: "invalid playlist_id" }
+    let lim = std.num.clamp(limit, 1, 100)
+    let dr = weapi_post(session, "/weapi/v6/playlist/detail", std.json.encode(PlaylistDetailReq { id: pid }))?
+    let meta = parse_playlist_detail_ids(dr.body.view_of())?
+    let total = meta.track_ids.len()
+    let end = std.num.min(offset + lim, total)
+    if offset >= end {
+        return core.PlaylistTracksPage { id: meta.id, name: meta.name, total, offset, limit: lim, tracks: [] }
+    }
+    let slice_ids = meta.track_ids.slice(offset, end)
+    let sdr = weapi_post(session, "/weapi/v3/song/detail", std.json.encode(SongDetailReq {
+        c: ids_to_c_param(slice_ids)
+        ids: ids_to_json_array(slice_ids)
+    }))?
+    let songs = parse_song_details(sdr.body.view_of())
+
+    let url_map: Map<str, str> = Map.new()
+    if filter_unplayable {
+        if (try weapi_post(session, "/weapi/song/enhance/player/url", std.json.encode(AudioUrlReq { ids: slice_ids }))).ok() is .Some(ar) {
+            url_map = parse_audio_urls(ar.body.view_of())
+        }
+    }
+
+    let tracks: Vec<core.Track> = []
+    for t in songs {
+        let ok_play = if filter_unplayable { url_map.contains(t.id) } else { true }
+        if filter_unplayable && !ok_play { continue }
+        let s_url = url_map.lookup(t.id) ?? ""
+        tracks.push(core.Track {
+            id: t.id.clone()
+            title: t.title.clone()
+            artist: t.artist.clone()
+            album: t.album.clone()
+            duration_ms: t.duration_ms
+            cover_url: t.cover_url.clone()
+            stream_url: s_url
+            playable: ok_play
+        })
+    }
+    core.PlaylistTracksPage { id: meta.id, name: meta.name, total, offset, limit: lim, tracks }
+}
+
+pub fn fetch_liked_tracks(session: Session, limit: u64, offset: u64, filter_unplayable: bool) -> core.PlaylistTracksPage needs { http.Client, Crypto, std.sys.Random } fails { Error } {
+    let pls = fetch_user_playlists(session)?
+    let target_id = ""
+    for p in pls {
+        if p.special_type == 5 { target_id = p.id.clone(); break }
+    }
+    if target_id.is_empty() {
+        for p in pls {
+            if p.is_mine { target_id = p.id.clone(); break }
+        }
+    }
+    if target_id.is_empty() {
+        fail .Remote { detail: "未找到「我喜欢的音乐」歌单" }
+    }
+    fetch_playlist_tracks(session, target_id, limit, offset, filter_unplayable)?
+}
+
+pub fn fetch_direct_url(session: Session, song_id: str) -> str needs { http.Client, Crypto, std.sys.Random } fails { Error } {
+    let sid = (try std.num.parse_u64(song_id)).ok() ?? fail .Parse { detail: "invalid song_id" }
+    let r = weapi_post(session, "/weapi/song/enhance/player/url", std.json.encode(AudioUrlReq { ids: [sid] }))?
+    let map = parse_audio_urls(r.body.view_of())
+    let .Some(url) = map.lookup(song_id) else {
+        fail .Remote { detail: "暂无可播直链（可能需 VIP 或版权受限）" }
+    }
+    url
+}
+
+pub fn fetch_lyrics(session: Session, song_id: str) -> core.LyricsResult needs { http.Client, Crypto, std.sys.Random } fails { Error } {
+    let sid = (try std.num.parse_u64(song_id)).ok() ?? fail .Parse { detail: "invalid song_id" }
+    let r = weapi_post(session, "/weapi/song/lyric", std.json.encode(LyricReq { id: sid }))?
+    parse_lyrics_ncm(r.body.view_of(), song_id)
+}
+
+pub fn fetch_image(url: str) -> Vec<u8> needs { http.Client } fails { Error } {
+    let target = normalize_url(url)
+    let req = try {
+        http.ClientRequest.get(target)
+            .with_header("User-Agent", USER_AGENT)?
+            .with_header("Referer", "https://music.163.com/")?
+            .with_timeout(http.ClientTimeout { total_ms: 12_000 })
+            .with_max_response_bytes(4 * 1024 * 1024)
+    } catch {
+        _ => fail .Http { detail: "请求头无效" }
+    }
+    match try { http.Client.execute(req)?.filter_status_ok()? } {
+        .Ok(resp) => resp.body
+        .Err(e) => fail .Http { detail: std.text.show(e) }
+    }
+}

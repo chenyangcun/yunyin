@@ -1,0 +1,18 @@
+namespace api
+
+test "parse_ai_plan_text handles markdown code fences" {
+    let text = "```json\n{\"title\":\"深夜写码\",\"description\":\"安静治愈的纯音乐与轻电子\",\"songs\":[{\"title\":\"夜的钢琴曲五\",\"artist\":\"石进\"},{\"title\":\"Windy Hill\",\"artist\":\"羽肿\"}]}\n```"
+    let plan = parse_ai_plan_text(text)?
+    assert(plan.title == "深夜写码")
+    assert(plan.songs.len() == 2)
+    assert(plan.songs[0].title == "夜的钢琴曲五")
+    assert(plan.songs[1].artist == "羽肿")
+}
+
+test "parse_chat_content extracts message content" {
+    let raw = r#"{"choices":[{"message":{"role":"assistant","content":"{\"title\":\"测试\",\"description\":\"d\",\"songs\":[{\"title\":\"晴天\",\"artist\":\"周杰伦\"}]}"}}]}"#
+    let content = parse_chat_content(std.bytes.of_str(raw).view_of())?
+    let plan = parse_ai_plan_text(content)?
+    assert(plan.title == "测试")
+    assert(plan.songs.len() == 1)
+}

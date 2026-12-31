@@ -1,0 +1,245 @@
+namespace api
+
+@derive(Eq, std.Json)
+pub struct AiConfig {
+    pub api_base: str = "https://api.deepseek.com/v1"
+    pub api_key: str = ""
+    pub model: str = "deepseek-chat"
+}
+
+pub struct AiSongIdea {
+    pub title: str = ""
+    pub artist: str = ""
+}
+
+pub struct AiPlan {
+    pub title: str = ""
+    pub description: str = ""
+    pub raw_content: str = ""
+    pub reasoning: str = ""
+    pub endpoint: str = ""
+    pub songs: Vec<AiSongIdea> = []
+}
+
+@derive(Eq, std.Json)
+pub struct ChatMessage {
+    pub role: str
+    pub content: str
+}
+
+@derive(Eq, std.Json)
+pub struct AiHistoryEntry {
+    pub role: str = ""
+    pub content: str = ""
+    pub raw_reply: str = ""
+    pub title: str = ""
+    pub description: str = ""
+    pub track_count: u64 = 0
+    pub tracks: Vec<core.Track> = []
+    pub trace: Vec<str> = []
+}
+
+@derive(Eq, std.Json)
+pub struct AiHistoryFile {
+    pub entries: Vec<AiHistoryEntry> = []
+}
+
+pub fn load_ai_history(dir: str) -> Vec<AiHistoryEntry> needs { std.sys.Fs } {
+    if dir.is_empty() { return [] }
+    let txt = (try std.sys.Fs.read_text("$dir/ai_history.json")).ok() ?? return []
+    let file = (try std.json.decode<AiHistoryFile>(txt)).ok() ?? return []
+    file.entries
+}
+
+pub fn save_ai_history(dir: str, entries: Vec<AiHistoryEntry>) needs { std.sys.Fs } {
+    if dir.is_empty() { return }
+    if (try std.sys.Fs.make_dir_all(dir)).is_err() { return }
+    let file = AiHistoryFile { entries: entries.clone() }
+    if (try std.sys.write_text("$dir/ai_history.json", std.json.encode(file))).is_err() {}
+}
+
+@derive(std.Json)
+priv struct ChatRequest {
+    pub model: str
+    pub messages: Vec<ChatMessage>
+    pub temperature: f64 = 0.7
+}
+
+pub fn load_ai_config(dir: str) -> AiConfig needs { std.sys.Fs } {
+    if dir.is_empty() { return AiConfig {} }
+    let txt = (try std.sys.Fs.read_text("$dir/ai.json")).ok() ?? return AiConfig {}
+    (try std.json.decode<AiConfig>(txt)).ok() ?? AiConfig {}
+}
+
+pub fn save_ai_config(dir: str, cfg: AiConfig) needs { std.sys.Fs } {
+    if dir.is_empty() { return }
+    if (try std.sys.Fs.make_dir_all(dir)).is_err() { return }
+    if (try std.sys.write_text("$dir/ai.json", std.json.encode(cfg))).is_err() {}
+}
+
+priv fn trim_trailing_slash(s: str) -> str {
+    let out = s.trim()
+    while out.ends_with("/") {
+        out = out[0..(out.len() - 1)].clone()
+    }
+    out
+}
+
+priv fn chat_endpoint(api_base: str) -> str {
+    let base = trim_trailing_slash(api_base)
+    if base.ends_with("/chat/completions") {
+        base
+    } else if base.ends_with("/v1") || base.ends_with("/compatible-mode/v1") {
+        "$base/chat/completions"
+    } else {
+        "$base/v1/chat/completions"
+    }
+}
+
+priv fn extract_json_object(raw: str) -> str {
+    let s = raw.trim()
+    if (try s.find("{")).ok() is .Some(start) {
+        // Find last '}'
+        let last: Option<u64> = .None
+        let i: u64 = start
+        while i < s.len() {
+            if s.byte(i) == '}' { last = .Some(i) }
+            i += 1
+        }
+        if last is .Some(end) && end >= start {
+            return s[start..(end + 1)].clone()
+        }
+    }
+    s
+}
+
+pub fn parse_ai_plan_text(content: str) -> AiPlan fails { Error } {
+    let json_text = extract_json_object(content)
+    let cur = std.json.Cursor.new(std.bytes.of_str(json_text).view_of())
+    let title = (try cur.str_or("title", "")).ok() ?? ""
+    let description = (try cur.str_or("description", "")).ok() ?? ""
+    let songs: Vec<AiSongIdea> = []
+    if ((try cur.opt_field("songs")).ok() ?? .None) is .Some(arr) {
+        let c = arr
+        while true {
+            let next = (try c.next_elem()).ok() ?? .None
+            let .Some(item) = next else { break }
+            let st = ((try item.str_or("title", "")).ok() ?? "").trim()
+            let sa = ((try item.str_or("artist", "")).ok() ?? "").trim()
+            if st.is_empty() {
+                st = ((try item.str_or("name", "")).ok() ?? "").trim()
+            }
+            if !st.is_empty() {
+                songs.push(AiSongIdea { title: st, artist: sa })
+            }
+        }
+    }
+    if songs.is_empty() {
+        fail .Parse { detail: "AI 未返回有效的歌曲列表" }
+    }
+    AiPlan { title, description, raw_content: content.clone(), songs }
+}
+
+pub struct ChatReply {
+    pub content: str = ""
+    pub reasoning: str = ""
+}
+
+pub fn parse_chat_reply(raw: [u8]) -> ChatReply fails { Error } {
+    let cur = std.json.Cursor.new(raw)
+    if ((try cur.opt_field("error")).ok() ?? .None) is .Some(err_obj) {
+        let msg = (try err_obj.str_or("message", "AI 接口返回错误")).ok() ?? "AI 接口返回错误"
+        fail .Remote { detail: msg }
+    }
+    let .Some(choices) = ((try cur.opt_field("choices")).ok() ?? .None) else {
+        fail .Parse { detail: "AI 响应缺少 choices 字段" }
+    }
+    let c = choices
+    let .Some(first) = ((try c.next_elem()).ok() ?? .None) else {
+        fail .Parse { detail: "AI 响应 choices 为空" }
+    }
+    let .Some(msg_obj) = ((try first.opt_field("message")).ok() ?? .None) else {
+        fail .Parse { detail: "AI 响应缺少 message" }
+    }
+    let content = (try msg_obj.str_or("content", "")).ok() ?? ""
+    let reasoning = ((try msg_obj.str_or("reasoning_content", "")).ok() ?? "").trim()
+    if content.is_empty() {
+        fail .Parse { detail: "AI 返回内容为空" }
+    }
+    ChatReply { content, reasoning }
+}
+
+pub fn parse_chat_content(raw: [u8]) -> str fails { Error } {
+    parse_chat_reply(raw)?.content
+}
+
+priv fn call_chat_messages(cfg: AiConfig, messages: Vec<ChatMessage>) -> (str, ChatReply) needs { http.Client } fails { Error } {
+    let base = cfg.api_base.trim()
+    let model = cfg.model.trim()
+    if base.is_empty() || model.is_empty() {
+        fail .Remote { detail: "请先在 AI 设置中填写 API 地址和模型名称" }
+    }
+    let url = chat_endpoint(base)
+    let body = std.json.encode(ChatRequest {
+        model
+        messages: messages.clone()
+        temperature: 0.7
+    })
+    let req = try {
+        let r0 = http.ClientRequest.post(url)
+            .with_header("Content-Type", "application/json")?
+            .with_header("User-Agent", USER_AGENT)?
+            .with_json_body(body)
+            .with_timeout(http.ClientTimeout { total_ms: 45_000 })
+            .with_max_response_bytes(1024 * 1024)
+        let key = cfg.api_key.trim()
+        if key.is_empty() {
+            r0
+        } else {
+            r0.with_header("Authorization", "Bearer $key")?
+        }
+    } catch {
+        _ => fail .Http { detail: "AI 请求头无效" }
+    }
+    let resp = match try { http.Client.execute(req)?.filter_status_ok()? } {
+        .Ok(r) => r
+        .Err(e) => fail .Http { detail: std.text.show(e) }
+    }
+    (url, parse_chat_reply(resp.body.view_of())?)
+}
+
+pub fn generate_ai_plan(cfg: AiConfig, prompt: str, count: u64) -> AiPlan needs { http.Client } fails { Error } {
+    generate_ai_plan_with_history(cfg, [], prompt, count)?
+}
+
+pub fn generate_ai_plan_with_history(cfg: AiConfig, history: Vec<AiHistoryEntry>, prompt: str, count: u64) -> AiPlan needs { http.Client } fails { Error } {
+    let sys = "你是资深网易云音乐策展人，支持多轮对话微调。请记住之前的对话上下文与已推荐歌单，并根据用户最新指令进行增删、换风格、继续推荐或全新生成 $count 首真实存在、网易云音乐大概率能搜到的高质量歌曲。只输出纯 JSON，不要任何解释文字或 markdown 标记，格式严格如下：{\"title\":\"简短有氛围的歌单名(12字以内)\",\"description\":\"一句话介绍(28字以内)\",\"songs\":[{\"title\":\"准确歌名\",\"artist\":\"歌手名\"}]}"
+    let messages: Vec<ChatMessage> = [ChatMessage { role: "system", content: sys }]
+    // Keep the most recent 12 history turns so context stays sharp and fast
+    let start = if history.len() > 12 { history.len() - 12 } else { 0 }
+    for i in start..history.len() {
+        let h = history[i]
+        if h.role == "user" {
+            messages.push(ChatMessage { role: "user", content: h.content.clone() })
+        } else if h.role == "assistant" {
+            let reply = if !h.raw_reply.is_empty() { h.raw_reply.clone() } else { h.content.clone() }
+            if !reply.is_empty() {
+                messages.push(ChatMessage { role: "assistant", content: reply })
+            }
+        }
+    }
+    messages.push(ChatMessage { role: "user", content: prompt.clone() })
+    let (endpoint, reply) = call_chat_messages(cfg, messages)?
+    let plan = parse_ai_plan_text(reply.content)?
+    plan.reasoning = reply.reasoning
+    plan.endpoint = endpoint
+    plan
+}
+
+pub fn test_ai_connection(cfg: AiConfig) -> str needs { http.Client } fails { Error } {
+    let (_, reply) = call_chat_messages(cfg, [
+        ChatMessage { role: "system", content: "你是一个连通性测试助手。" },
+        ChatMessage { role: "user", content: "请只回复：OK" },
+    ])?
+    reply.content
+}

@@ -1,0 +1,85 @@
+namespace api
+
+pub shareable extern service Crypto {
+    fn weapi_encrypt(
+        @ptr json: [u8], json_len: u64,
+        @ptr secret16: [u8],
+        @ptr mut params_out: [u8], params_cap: u64, @ptr mut params_len: [u64],
+        @ptr mut enc_out: [u8], enc_cap: u64, @ptr mut enc_len: [u64],
+    ) -> i32 = "ncm_weapi_encrypt"
+    fn qr_side(@ptr text: [u8], text_len: u64, scale: i32, border: i32) -> i32 = "ncm_qr_side"
+    fn qr_rgba(@ptr text: [u8], text_len: u64, scale: i32, border: i32, @ptr mut rgba_out: [u8], rgba_cap: u64) -> i32 = "ncm_qr_rgba"
+}
+
+pub struct WeapiBody {
+    pub form: str
+    pub secret: str
+}
+
+priv fn make_secret16() -> [u8; 16] needs { std.sys.Random } {
+    let alphabet: [u8; 62] = [
+        'a','b','c','d','e','f','g','h','i','j','k','l','m','n','o','p','q','r','s','t','u','v','w','x','y','z',
+        'A','B','C','D','E','F','G','H','I','J','K','L','M','N','O','P','Q','R','S','T','U','V','W','X','Y','Z',
+        '0','1','2','3','4','5','6','7','8','9'
+    ]
+    let raw = (try std.sys.Random.bytes(16)).ok() ?? []
+    let out: [u8; 16] = [0; 16]
+    for i in 0..16 {
+        let b = if i < raw.len() { raw[i] } else { i.to_u8() }
+        out[i] = alphabet[b.to_u64() % 62]
+    }
+    out
+}
+
+priv fn push_form_encoded(mut out: str, s: str) {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let is_unreserved = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.' || b == '~'
+        if is_unreserved {
+            out.push_byte(b)
+        } else {
+            let hex = "0123456789ABCDEF"
+            out.push_byte('%')
+            out.push_byte(hex.byte((b >> 4).to_u64()))
+            out.push_byte(hex.byte((b & 0x0f).to_u64()))
+        }
+    }
+}
+
+pub fn encrypt_weapi_form(json: str) -> str needs { Crypto, std.sys.Random } fails { Error } {
+    let secret = make_secret16()
+    let jb = std.bytes.of_str(json)
+    let params_cap: u64 = ((jb.len() + 64) * 2) + 256
+    let params_buf: Vec<u8> = Vec.filled(params_cap, 0)
+    let params_len: [u64; 1] = [0]
+    let enc_buf: [u8; 256] = [0; 256]
+    let enc_len: [u64; 1] = [0]
+    let rc = Crypto.weapi_encrypt(
+        jb.view_of(), jb.len(),
+        secret,
+        mut params_buf.items.slice_mut(0, params_cap), params_cap, mut params_len,
+        mut enc_buf, 256, mut enc_len,
+    )
+    if rc != 0 {
+        fail .Parse { detail: "weapi encrypt failed ($rc)" }
+    }
+    let p_str = (try std.text.from_utf8_slice(params_buf[0..params_len[0]])).ok() ?? fail .Parse { detail: "bad params utf8" }
+    let e_str = (try std.text.from_utf8_slice(enc_buf[0..enc_len[0]])).ok() ?? fail .Parse { detail: "bad encSecKey utf8" }
+    let form = "params="
+    push_form_encoded(mut form, p_str)
+    form.push("&encSecKey=")
+    form.push(e_str)
+    form
+}
+
+pub fn render_qr_rgba(text: str, scale: i32, border: i32) -> Option<(Vec<u8>, u32, u32)> needs { Crypto } {
+    let tb = std.bytes.of_str(text)
+    let side = Crypto.qr_side(tb.view_of(), tb.len(), scale, border)
+    if side <= 0 { return .None }
+    let cap = side.to_u64() * side.to_u64() * 4
+    let buf: Vec<u8> = Vec.filled(cap, 255)
+    let got = Crypto.qr_rgba(tb.view_of(), tb.len(), scale, border, mut buf.items.slice_mut(0, cap), cap)
+    if got <= 0 { return .None }
+    let s = got.to_u32()
+    .Some((buf, s, s))
+}

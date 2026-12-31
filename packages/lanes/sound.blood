@@ -1,0 +1,85 @@
+namespace lanes
+
+priv fn status_of(st: audio.EngineState) -> core.PlayStatus {
+    match st {
+        .Loading => .Loading
+        .Playing => .Playing
+        .Paused => .Paused
+        .Ended => .Ended
+        .Failed => .Failed
+        .Stopped => .Stopped
+    }
+}
+
+priv fn obey(p: audio.Player, cmd: core.AudioCmd, mut seq: u64, mut track: u64) needs { audio.Native } {
+    match cmd {
+        .Play { url, seq: s, .. } => {
+            seq = s
+            let _ = p.load(url, api.USER_AGENT)
+            track = p.snapshot().track
+        }
+        .Prepare { url, seq: s, .. } => {
+            p.prepare(s, url, api.USER_AGENT)
+        }
+        .SetPaused(on) => p.set_paused(on)
+        .SeekMs(ms) => p.seek_ms(track, ms)
+        .SetVolume { pct, muted } => p.set_volume(pct, muted)
+        .Stop => p.stop()
+    }
+}
+
+priv fn watch_audio(handle: audio.Handle, orders: std.sync.Channel<SoundCall>) needs { audio.Native } {
+    let seq = handle.state_seq()
+    while true {
+        let next = handle.wait_change(seq)
+        if next == 0 { break }
+        seq = next
+        let _ = orders.try_send(.Wake)
+    }
+}
+
+priv fn run_audio_loop(p: audio.Player, l: Lanes, initial_vol: u8, initial_muted: bool) needs { audio.Native, Front } {
+    p.set_volume(initial_vol, initial_muted)
+    let cur_seq: u64 = 0
+    let cur_track: u64 = 0
+    let last_state: audio.EngineState = .Stopped
+    let last_sec: u64 = 0
+    while true {
+        let snap = p.snapshot()
+        let busy = snap.state == .Playing || snap.state == .Loading
+        let timeout_ns: u64 = if busy { 250_000_000 } else { 3_600_000_000_000 }
+        match l.orders.recv_timeout(timeout_ns) {
+            .Ok(.Cmd(cmd)) => obey(p, cmd, mut cur_seq, mut cur_track)
+            .Ok(.Wake) => {}
+            .Err(.Timeout) => {}
+            .Err(.Closed) => break
+        }
+        let s = p.snapshot()
+        if s.track != 0 && s.track != cur_track { cur_track = s.track }
+        let sec = s.pos_ms / 1000
+        if s.state != last_state || sec != last_sec {
+            last_state = s.state
+            last_sec = sec
+            let err = if s.state == .Failed { s.trouble() ?? p.last_error() } else { "" }
+            tell(l.inbox, .EngineTick {
+                status: status_of(s.state)
+                pos_ms: s.pos_ms
+                dur_ms: s.dur_ms
+                seq: cur_seq
+                error: err
+            })
+        }
+    }
+}
+
+pub fn audio_worker(null_output: bool, initial_vol: u8, initial_muted: bool, l: Lanes) needs { audio.Native, Front, std.tasks.Tasks } {
+    let .Some(p) = audio.Player.open(null_output) else { return }
+    defer audio.Player.close(move p)
+    let handle = p.handle()
+    scope {
+        let watcher = fork { watch_audio(handle, l.orders) }
+        run_audio_loop(p, l, initial_vol, initial_muted)
+        p.unwatch()
+        let _ = watcher.join()
+    }
+}
