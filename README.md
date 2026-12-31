@@ -8,6 +8,12 @@
 - **完全本地直连**：纯 C17 双层 AES-128-CBC + 1024-bit RSA `weapi` 与 MIT `qrcodegen` 二维码渲染，直连网易云官方接口
 - **ChatGPT 式 AI 对话选歌**：支持接入任意 OpenAI 兼容大模型（DeepSeek / OpenAI / 通义千问 / 本地 Ollama 等），多轮有记忆对话式微调，气泡内嵌可直接点击播放的歌单卡片，并支持展开查看 **思考过程与接口调用记录**
 
+## 界面预览
+
+| AI 对话选歌（内嵌可播歌单卡片） | 歌单详情与分页过滤 |
+| --- | --- |
+| ![AI 对话选歌界面](docs/images/ai-chat.png) | ![歌单详情与播放队列](docs/images/playlist.png) |
+
 ## 功能特性
 
 - **扫码登录与持久化**：客户端内直接生成网易云二维码并自动轮询扫码状态，登录 Cookie 保存于 `~/.config/mymusic/cookies.json`，支持退出登录与切换账号
