@@ -55,11 +55,11 @@ priv fn draw_nav_item(mut v: ui.View<Msg>, key: str, label: str, badge: str, act
     let fg = if active { TEXT } else { DIM }
     let mark = if active { BLOOD } else { FAINT }
     let st = ui.Style { radius: 8.0, bg: .Some(bg), hover_bg: .Some(white(0.08)) }
-    v.row(key, ui.Box { h: px(40.0), gap: 10.0, align: .Center, pad: pad(12.0, 0.0, 12.0, 0.0), style: v.style(st) }) { v =>
+    v.row(key, ui.Box { h: px(35.0), gap: 10.0, align: .Center, pad: pad(12.0, 0.0, 12.0, 0.0), style: v.style(st) }) { v =>
         v.on_click(msg)
-        word(mut v, "m", badge, type_of(15.0, MEDIUM, mark))
+        word(mut v, "m", badge, type_of(14.5, MEDIUM, mark))
         if !compact {
-            line(mut v, "t", label, .Fill, type_of(14.5, if active { HALF } else { REGULAR }, fg))
+            line(mut v, "t", label, .Fill, type_of(14.0, if active { HALF } else { REGULAR }, fg))
         }
     }
 }
@@ -95,38 +95,38 @@ priv fn draw_sidebar(mut v: ui.View<Msg>, look: Covers, s: State) {
     let compact = s.core.side_compact
     let w = if compact { SIDE_MINI } else { SIDE_FULL }
     let page = s.core.page
-    v.col("side", ui.Box { w: px(w), h: .Fill, gap: 4.0, pad: pad(10.0, 28.0, 10.0, 12.0), style: v.style(ui.Style { bg: .Some(ink(SIDE)) }) }) { v =>
-        v.row("brand", ui.Box { h: px(46.0), gap: 10.0, align: .Center, pad: pad(8.0, 0.0, 6.0, 6.0) }) { v =>
+    v.col("side", ui.Box { w: px(w), h: .Fill, gap: 2.0, pad: pad(10.0, 26.0, 10.0, 12.0), style: v.style(ui.Style { bg: .Some(ink(SIDE)) }) }) { v =>
+        v.row("brand", ui.Box { h: px(40.0), gap: 10.0, align: .Center, pad: pad(8.0, 0.0, 6.0, 4.0) }) { v =>
             v.on_click(.Core(.ToggleSide))
-            v.col("dot", ui.Box { w: px(30.0), h: px(30.0), align: .Center, justify: .Center, style: v.style(ui.Style { corners: .Circle, bg: .Some(ink(BLOOD)) }) }) { v =>
-                word(mut v, "note", "♪", type_of(16.0, BOLD, 0xffffff))
+            v.col("dot", ui.Box { w: px(28.0), h: px(28.0), align: .Center, justify: .Center, style: v.style(ui.Style { corners: .Circle, bg: .Some(ink(BLOOD)) }) }) { v =>
+                word(mut v, "note", "♪", type_of(15.0, BOLD, 0xffffff))
             }
             if !compact {
-                line(mut v, "title", "云音 · yunyin", .Fill, type_of(18.0, BOLD, TEXT))
+                line(mut v, "title", "云音 · yunyin", .Fill, type_of(17.5, BOLD, TEXT))
             }
         }
-        v.spacer("s1", px(1.0), px(8.0))
+        v.spacer("s1", px(1.0), px(4.0))
         draw_nav_item(mut v, "daily", "每日推荐", "★", page == .Daily, compact, .Core(.GoPage(.Daily)))
         draw_nav_item(mut v, "fm", "私人 FM", "◎", page == .Fm, compact, .Core(.GoPage(.Fm)))
         draw_nav_item(mut v, "search", "AI 对话 / 搜索", "✦", page == .Search, compact, .Core(.GoPage(.Search)))
         draw_nav_item(mut v, "liked", "我喜欢的音乐", "♥", page == .Liked, compact, .Core(.GoPage(.Liked)))
         if !compact {
-            v.spacer("s2", px(1.0), px(12.0))
-            v.row("pl_h", ui.Box { h: px(28.0), align: .Center, pad: pad(12.0, 0.0, 6.0, 0.0) }) { v =>
+            v.spacer("s2", px(1.0), px(6.0))
+            v.row("pl_h", ui.Box { h: px(26.0), align: .Center, pad: pad(12.0, 0.0, 6.0, 0.0) }) { v =>
                 line(mut v, "ph", "我的歌单 (${s.core.remote_playlists.len()})", .Fill, type_of(12.0, REGULAR, FAINT))
                 chip_btn(mut v, "pl_ref", "↻", false, .Core(.RefreshPlaylists))
             }
-            let max_pl = std.num.min(s.core.remote_playlists.len(), 8)
+            let max_pl = std.num.min(s.core.remote_playlists.len(), 6)
             for i in 0..max_pl {
                 let pl = s.core.remote_playlists[i]
                 if pl.special_type == 5 { continue }
                 let active = page == .Playlist { idx: i.to_u32() }
                 let bg = if active { white(0.10) } else { ui.Color.clear() }
                 let st = ui.Style { radius: 8.0, bg: .Some(bg), hover_bg: .Some(white(0.08)) }
-                v.row("pl$i", ui.Box { h: px(42.0), gap: 8.0, align: .Center, pad: pad(8.0, 0.0, 8.0, 0.0), style: v.style(st) }) { v =>
+                v.row("pl$i", ui.Box { h: px(38.0), gap: 8.0, align: .Center, pad: pad(8.0, 0.0, 8.0, 0.0), style: v.style(st) }) { v =>
                     v.on_click(.Core(.GoPage(.Playlist { idx: i.to_u32() })))
-                    draw_cover(mut v, look, "pc", pl.cover_url, pl.name, 28.0, 5.0)
-                    v.col("pm", ui.Box { gap: 1.0 }) { v =>
+                    draw_cover(mut v, look, "pc", pl.cover_url, pl.name, 26.0, 5.0)
+                    v.col("pm", ui.Box { gap: 1.0, style: v.style(ui.Style { clip_children: true }) }) { v =>
                         line(mut v, "pn", pl.name, .Fill, type_of(12.5, if active { HALF } else { REGULAR }, if active { TEXT } else { DIM }))
                         let tag = if pl.is_mine { "自建" } else { "收藏" }
                         line(mut v, "pt", "$tag · ${pl.track_count} 首", .Fill, type_of(10.5, REGULAR, FAINT))
@@ -134,25 +134,25 @@ priv fn draw_sidebar(mut v: ui.View<Msg>, look: Covers, s: State) {
                 }
             }
             if !s.core.lib.playlists.is_empty() {
-                v.spacer("s_ai", px(1.0), px(8.0))
-                v.row("ai_h", ui.Box { h: px(24.0), align: .Center, pad: pad(12.0, 0.0, 12.0, 0.0) }) { v =>
+                v.spacer("s_ai", px(1.0), px(4.0))
+                v.row("ai_h", ui.Box { h: px(22.0), align: .Center, pad: pad(12.0, 0.0, 12.0, 0.0) }) { v =>
                     line(mut v, "ah", "自定义歌单 (${s.core.lib.playlists.len()})", .Fill, type_of(11.5, REGULAR, FAINT))
                 }
-                let max_lp = std.num.min(s.core.lib.playlists.len(), 12)
+                let max_lp = std.num.min(s.core.lib.playlists.len(), 6)
                 for i in 0..max_lp {
                     let lp = s.core.lib.playlists[i]
                     let active = page == .LocalPlaylist { idx: i.to_u32() }
                     let bg = if active { white(0.10) } else { ui.Color.clear() }
                     let st = ui.Style { radius: 8.0, bg: .Some(bg), hover_bg: .Some(white(0.08)) }
-                    v.row("lp$i", ui.Box { h: px(36.0), gap: 8.0, align: .Center, pad: pad(10.0, 0.0, 8.0, 0.0), style: v.style(st) }) { v =>
+                    v.row("lp$i", ui.Box { h: px(32.0), gap: 8.0, align: .Center, pad: pad(10.0, 0.0, 8.0, 0.0), style: v.style(st) }) { v =>
                         v.on_click(.Core(.GoPage(.LocalPlaylist { idx: i.to_u32() })))
                         word(mut v, "lm", "✦", type_of(12.0, MEDIUM, if active { BRIGHT } else { DIM }))
                         line(mut v, "ln", lp.name, .Fill, type_of(12.5, if active { HALF } else { REGULAR }, if active { TEXT } else { DIM }))
                     }
                 }
             }
-            v.spacer("s3", px(1.0), px(10.0))
-            v.row("lib_h", ui.Box { h: px(24.0), align: .Center, pad: pad(12.0, 0.0, 12.0, 0.0) }) { v =>
+            v.spacer("s3", px(1.0), px(6.0))
+            v.row("lib_h", ui.Box { h: px(22.0), align: .Center, pad: pad(12.0, 0.0, 12.0, 0.0) }) { v =>
                 line(mut v, "lh", "当前队列 ${s.core.queue.len()} 首", .Fill, type_of(11.5, REGULAR, FAINT))
             }
             draw_nav_item(mut v, "lyr_nav", "歌词面板", "词", s.core.drawer == .Lyrics, compact, .Core(.ToggleDrawer(.Lyrics)))
@@ -160,6 +160,7 @@ priv fn draw_sidebar(mut v: ui.View<Msg>, look: Covers, s: State) {
         }
         v.space()
         draw_nav_item(mut v, "set_nav", "设置", "⚙", page == .Settings, compact, .Core(.GoPage(.Settings)))
+        v.spacer("s_foot", px(1.0), px(2.0))
         draw_account_card(mut v, look, s, compact)
     }
 }
@@ -529,7 +530,8 @@ priv fn draw_bar(mut v: ui.View<Msg>, look: Covers, s: State) {
                 }
                 v.stack("mc", ui.Box { w: px(52.0), h: px(52.0) }) { v =>
                     draw_cover(mut v, look, "c", t.cover_url, t.title, 52.0, 7.0)
-                    v.button_box("open", "全屏歌词", .Fill, .Fill, v.style(bare()), .ToggleStage)
+                    let ghost = ui.Style { radius: 7.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(ink_a(0x000000, 0.25)), font: ui.Font.sized(0.0, 0), pad: ui.Insets.zero() }
+                    v.button_box("open", "全屏歌词", .Fill, .Fill, v.style(ghost), .ToggleStage)
                 }
                 v.col("meta", ui.Box { gap: 2.0, style: v.style(ui.Style { clip_children: true }) }) { v =>
                     line(mut v, "t", t.title, .Fill, type_of(14.0, MEDIUM, TEXT))
